@@ -1,0 +1,23 @@
+[project]
+name = "topy"
+version = "0.1.0"
+description = "Topy: assistente pessoal local, sem LLM"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "scikit-learn>=1.5",
+    "httpx>=0.27",
+    "apscheduler>=3.10,<4",
+    "pyperclip>=1.9",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

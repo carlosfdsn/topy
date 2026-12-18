@@ -1,0 +1,697 @@
+import json
+import re
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+
+from . import (
+    actions,
+    agents,
+    brain,
+    classifier,
+    clipboard,
+    config,
+    context,
+    db,
+    gittool,
+    paths,
+    pending,
+    replies,
+    research,
+    routines,
+    study,
+    text,
+    timeparse,
+    ziptool,
+)
+
+
+@dataclass
+class Reply:
+    text: str
+    intent: str
+    edge_ids: list = field(default_factory=list)
+    variant_id: int | None = None
+    example_id: int | None = None
+    pending: dict | None = None
+    data: dict | None = None
+    sources: list = field(default_factory=list)
+
+
+def _rx(p):
+    return re.compile(p)
+
+
+COMMANDS = [
+    ("agendar_estudo", _rx(r"^(?:agende|agendar|programe)\s+(?:o\s+)?estudo\s+(?:de|sobre)\s+(?P<t>.+)$")),
+    ("remover_estudo", _rx(r"^(?:pare|cancele|remova)\s+(?:o\s+)?estudo\s+(?:de|sobre)\s+(?P<t>.+)$")),
+    ("listar_estudos", _rx(r"^(?:meus\s+)?estudos\s+agendados$")),
+    ("limpar_ruido", _rx(r"^(?:limpe|limpar|apague)\s+(?:o\s+|os\s+)?ruidos?(?:\s+(?:do|da|de)\s+(?:grafo|cerebro|conhecimento|banco))?$")),
+    ("estudar", _rx(r"^(?:estude|estudar|estuda)\s+(?:sobre\s+)?(?P<t>.+)$")),
+    ("ensinar", _rx(r"^aprenda\s+que\s+(?P<t>.+)$")),
+    ("treinar", _rx(r"^(?:treine|treinar|debate|debatam)(?:\s+os\s+agentes)?(?:\s+sobre)?\s*(?P<t>.*)$")),
+    ("pesquisar", _rx(r"^(?:pesquise|pesquisa|pesquisar|busque|buscar|procure)\s+(?:por\s+|sobre\s+)?(?P<t>.+)$")),
+    ("noticias", _rx(r"^(?:noticias?|manchetes?)\b\s*(?:sobre|de|do|da|dos|das)?\s*(?P<t>.*)$")),
+    ("anotar", _rx(r"^(?:anote|anota|anotar|nota)\b\s*(?:que\s+|isso:?\s*|:\s*)?(?P<t>.+)$")),
+    (
+        "lembrar",
+        _rx(
+            r"^(?:(?:me\s+)?(?:lembre|lembra|lembrar)(?:-me)?|crie\s+(?:um\s+)?lembrete)\b"
+            r"\s*(?:de\s+|que\s+|para\s+|pra\s+)?(?P<t>.+)$"
+        ),
+    ),
+    ("concluir", _rx(r"^(?:conclua|concluir|apague|remova|finalize)\s+(?:a\s+|o\s+)?(?:nota|lembrete)\s+(?P<n>\d+)$")),
+    ("alias_del", _rx(r"^(?:remova|apague|delete|exclua)\s+(?:o\s+)?(?:alias|atalho)\s+(?P<n>\S+)$")),
+    ("alias_set", _rx(r"^(?:alias|atalho)\s+(?P<n>\S+)\s*(?:=|->|para|em)\s*(?P<p>.+)$")),
+    ("alias_set", _rx(r"^projeto\s+(?P<n>\S+)\s+(?:fica\s+em|esta\s+em|e|=)\s+(?P<p>.+)$")),
+    (
+        "localizacao",
+        _rx(
+            r"^(?:minha\s+(?:cidade|localizacao)\s+(?:e|fica\s+em|=)|defina\s+(?:a\s+)?(?:cidade|localizacao)"
+            r"(?:\s+(?:como|para))?|mude\s+(?:a\s+)?(?:cidade|localizacao)\s+para)\s+(?P<t>.+)$"
+        ),
+    ),
+    ("briefing_hora", _rx(r"^briefing\s+(?:as\s+)?(?P<h>\d{1,2})(?:[:h](?P<mi>\d{2}))?h?$")),
+    ("clima", _rx(r"^clima(?:\s+(?:em|de|para|na|no)\s+(?P<t>.+))?$")),
+    ("clima", _rx(r"^(?:previsao(?:\s+do\s+tempo)?|tempo)(?:\s+(?:em|para|na|no)\s+(?P<t>.+))?$")),
+    ("auditar", _rx(r"^(?:audite|auditar|auditoria)\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
+    ("zip", _rx(r"^(?:zip|zipe|zipar|compacte|compactar)\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
+    (
+        "git_commit",
+        _rx(r"^(?:git\s+)?(?:commit|commitar|comite)(?P<local>\s+local)?\s+(?P<t>[^:]+?)(?:\s*:\s*(?P<msg>.+))?$"),
+    ),
+    ("git_push", _rx(r"^(?:git\s+)?push\s+(?P<t>.+)$")),
+    ("git_diff", _rx(r"^(?:git\s+)?diff\s+(?:de\s+|do\s+|da\s+)?(?P<t>.+)$")),
+    (
+        "git_status",
+        _rx(r"^(?:git\s+)?(?:status|repo|repositorio|remote)\s+(?:do\s+git\s+)?(?:de\s+|do\s+|da\s+)?(?P<t>.+)$"),
+    ),
+    (
+        "abrir_pasta",
+        _rx(r"^(?:abra|abrir)\s+(?:a\s+)?(?:pasta|diretorio|explorer|explorador)\s+(?:de\s+|do\s+|da\s+)?(?P<t>.+)$"),
+    ),
+    (
+        "abrir_vscode",
+        _rx(r"^(?:abra|abrir)\s+(?:o\s+)?(?:vscode|vs\s+code|code|editor)\s+(?:em\s+|de\s+|do\s+|da\s+)?(?P<t>.+)$"),
+    ),
+    (
+        "limpar_pycache",
+        _rx(r"^(?:limpe|limpar|apague)\s+(?:o\s+|os\s+)?(?:__pycache__|pycache|cache\s+python)\s+(?:de\s+|do\s+|da\s+)?(?P<t>.+)$"),
+    ),
+    ("disco", _rx(r"^(?:disco|espaco\s+em\s+disco|df)(?:\s+(?:de\s+|do\s+|da\s+)?(?P<t>.+))?$")),
+    ("clipboard", _rx(r"^(?:clipboard|area\s+de\s+transferencia|(?:le|leia|ler)\s+(?:meu\s+|o\s+)?clipboard)$")),
+    (
+        "definir",
+        _rx(
+            r"^(?:o\s+que\s+(?:e|sao)|oque\s+e|que\s+(?:e|sao)|quem\s+(?:e|foi)|defina|"
+            r"significado\s+de|conceito\s+de)\s+(?P<t>.+?)\s*\??$"
+        ),
+    ),
+]
+
+YES = _rx(r"^(?:sim|s|confirmo|confirmar|confirma|pode|ok|pode\s+mandar|manda\s+ver)$")
+NO = _rx(r"^(?:nao|n|cancelar|cancela|cancele|deixa|abortar)$")
+SELF_TERMS = {"voce", "vc", "tu", "topy"}
+CLIP_TERMS = {"isso", "o que copiei", "o clipboard", "clipboard"}
+TEACH_REL = re.compile(
+    r"\s(é|são|significa|têm|tem|serve para|usa|fica em|foi criado por|foi criado em)\s", re.I
+)
+NEWS_WORDS = {"noticia", "noticias", "manchete", "manchetes"}
+FIN_TECH = {
+    "bitcoin", "btc", "ethereum", "eth", "cripto", "criptomoeda", "criptomoedas", "dolar", "euro",
+    "selic", "ibovespa", "bovespa", "nasdaq", "inflacao", "ipca", "juros", "acoes", "bolsa",
+    "nvidia", "openai", "chatgpt", "tesla", "apple", "microsoft", "google", "amazon", "linux",
+    "python", "rust", "golang", "kubernetes", "docker", "iphone", "android", "ransomware",
+    "hacker", "ciberseguranca", "vazamento",
+}
+FIN_PHRASES = ("inteligencia artificial", "mercado financeiro", "taxa de juros")
+TICKERS = {"AAPL", "TSLA", "NVDA", "MSFT", "GOOGL", "AMZN", "META", "BTC", "ETH", "SPY", "QQQ"}
+B3 = re.compile(r"\b[A-Z]{4}\d{1,2}\b")
+
+
+class Cmd:
+    def __init__(self, msg, m):
+        self.msg, self.m = msg, m
+
+    def get(self, name):
+        try:
+            if self.m.group(name) is None:
+                return ""
+        except IndexError:
+            return ""
+        return self.msg[self.m.start(name) : self.m.end(name)].strip()
+
+
+def strip_article(t):
+    return re.sub(r"^(?:o|a|os|as|um|uma)\s+", "", t.strip(), flags=re.I)
+
+
+def variant(intent):
+    vid, body = replies.pick(intent)
+    return Reply(body, intent, variant_id=vid)
+
+
+def link(label, url, title=""):
+    """Fonte clicável para a UI; só aceita http(s)."""
+    if urlparse(url or "").scheme not in ("http", "https"):
+        return None
+    return {"label": label, "url": url, "title": title or label}
+
+
+def domain(url):
+    host = (urlparse(url or "").hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def edge_links(ids):
+    """Links das arestas usadas numa resposta (só quando a origem é a Wikipedia)."""
+    if not ids:
+        return []
+    rows = db.rows(
+        "SELECT DISTINCT e.source, COALESCE(n.name, e.subject) AS name FROM edges e "
+        "LEFT JOIN nodes n ON n.norm=e.subject WHERE e.id IN (%s)" % ",".join("?" * len(ids)),
+        tuple(ids),
+    )
+    out = {}
+    for r in rows:
+        if r["source"] == "wikipedia":
+            url = research.wiki_url(r["name"])
+            out[url] = link("pt.wikipedia.org", url, r["name"])
+    return list(out.values())
+
+
+def clip_topic(t):
+    if text.norm(t) in CLIP_TERMS:
+        last = clipboard.last().strip().splitlines()
+        return text.clip(last[0], 80) if last else ""
+    return t
+
+
+def project(token):
+    p = paths.resolve(token)
+    if p is None or not p.exists():
+        return None, Reply(
+            f"Não achei o projeto '{token}'. Cadastre com: alias {token} = /caminho/da/pasta", "projeto_desconhecido"
+        )
+    return p, None
+
+
+def with_confirm(reply, kind, payload, label):
+    reply.pending = {"token": pending.create(kind, payload, label), "label": label}
+    return reply
+
+
+def h_estudar(c):
+    topic = clip_topic(c.get("t"))
+    if not topic:
+        return Reply("Sobre o quê? Ex.: estude sobre redes neurais", "estudar")
+    result = study.study(topic)
+    return Reply(study.describe(result), "estudar", data={"study": result}, sources=result.get("links", []))
+
+
+def h_agendar_estudo(c):
+    t = c.get("t")
+    added = study.queue_add(t)
+    return Reply(
+        f"Agendado: vou estudar '{t}' todo dia às 03:00." if added else f"'{t}' já estava nos estudos agendados.",
+        "estudo_agendado",
+    )
+
+
+def h_remover_estudo(c):
+    ok = study.queue_remove(c.get("t"))
+    return Reply("Removido dos estudos agendados." if ok else "Esse tema não estava agendado.", "estudo_agendado")
+
+
+def h_listar_estudos(c):
+    q = study.queue()
+    return Reply("Estudos agendados: " + ", ".join(q) + "." if q else "Nenhum estudo agendado.", "estudo_agendado")
+
+
+def h_ensinar(c):
+    raw = c.get("t")
+    m = TEACH_REL.search(raw)
+    if not m:
+        folded = text.fold(raw)
+        hits = [x for x in re.finditer(r"\se\s", folded)]
+        if len(hits) == 1:
+            m = hits[0]
+            rel = "é"
+        else:
+            rid = brain.learn("usuário", "ensinou", raw, "usuario", 2.0)
+            return Reply(f"Anotado: {text.clip(raw, 120)}", "ensinar", edge_ids=[rid] if rid else [])
+    else:
+        rel = m.group(1).lower()
+    rel = {"têm": "tem"}.get(rel, rel)
+    subject = strip_article(raw[: m.start()])
+    obj = raw[m.end() :].strip()
+    if not subject or not obj:
+        return Reply("Não entendi o fato. Ex.: aprenda que Python é uma linguagem de programação", "ensinar")
+    eid = brain.learn(subject, rel, obj, "usuario", 2.0)
+    row = db.row("SELECT weight FROM edges WHERE id=?", (eid,))
+    again = row and row["weight"] > 2.0
+    return Reply(
+        f"{'Reforcei' if again else 'Anotado'}: {text.canon(subject)} {rel} {text.clip(obj, 160)}",
+        "ensinar",
+        edge_ids=[eid] if eid else [],
+    )
+
+
+def h_treinar(c):
+    t = c.get("t")
+    topic = clip_topic(t) if t and text.norm(t) != "os agentes" else None
+    result = agents.train(topic or None)
+    return Reply(agents.render(result), "treinar", data={"debate": result})
+
+
+def news_reply(query, intent="pesquisar"):
+    items = research.news(query, 6)
+    if not items:
+        return Reply(f"Não achei notícias sobre '{query}' agora (ou estou sem internet).", intent)
+    for n in items:
+        db.save_knowledge("manchete", n["title"], text.norm(query), n.get("source") or "news")
+    top, shown = items[0], items[:5]
+    body = top["title"].rstrip(".") + ("." if not top["title"].rstrip().endswith(("!", "?")) else "")
+    more = len(shown) - 1
+    if more:
+        body += f" Mais {more} {'manchete' if more == 1 else 'manchetes'} nos links."
+    links = [link(n["source"] or domain(n["link"]), n["link"], n["title"]) for n in shown]
+    return Reply(body, intent, data={"news": shown}, sources=[x for x in links if x])
+
+
+def h_pesquisar(c):
+    q = clip_topic(c.get("t"))
+    return news_reply(q) if q else Reply("Pesquisar o quê?", "pesquisar")
+
+
+def h_noticias(c):
+    q = clip_topic(c.get("t"))
+    return news_reply(q) if q else news_reply(context.get_location()["name"].split(",")[0], "noticias")
+
+
+def h_anotar(c):
+    nid = context.add_note(c.get("t"))
+    return Reply(f"Nota #{nid} salva.", "nota")
+
+
+def h_lembrar(c):
+    body, due = timeparse.parse_when(c.get("t"), config.now())
+    if not body:
+        return Reply("Lembrar de quê? Ex.: lembre-me de ligar pro João amanhã às 9h", "lembrete")
+    if due is None:
+        return Reply(
+            "Quando? Ex.: 'lembre-me de " + text.clip(body, 40) + " amanhã às 9h' ou 'em 30 minutos'.", "lembrete"
+        )
+    nid = context.add_reminder(body, due)
+    return Reply(f"Lembrete #{nid} agendado: {body} — {context.when_label(due.isoformat())}", "lembrete")
+
+
+def h_concluir(c):
+    ok = context.finish_note(int(c.get("n")))
+    return Reply("Concluído." if ok else "Não achei esse item aberto.", "nota")
+
+
+def h_alias_set(c):
+    p = paths.set_alias(c.get("n"), c.get("p"))
+    if p is None:
+        return Reply("Essa pasta não existe. Confira o caminho.", "alias")
+    return Reply(f"Alias '{text.norm(c.get('n'))}' → {p}", "alias")
+
+
+def h_alias_del(c):
+    return Reply("Alias removido." if paths.remove_alias(c.get("n")) else "Esse alias não existe.", "alias")
+
+
+def list_aliases():
+    a = paths.aliases()
+    if not a:
+        return Reply("Sem aliases. Crie com: alias topy = ~/projetos/topy", "aliases")
+    return Reply("Aliases:\n" + "\n".join(f"  {x['name']} → {x['path']}" for x in a), "aliases")
+
+
+def h_localizacao(c):
+    loc = context.set_location(c.get("t"))
+    if not loc:
+        return Reply("Não consegui localizar essa cidade agora.", "localizacao")
+    return Reply(f"Localização padrão: {loc['name']}. Uso no clima e nas notícias locais.", "localizacao")
+
+
+def h_briefing_hora(c):
+    h, mi = int(c.get("h")), int(c.get("mi") or 0)
+    if h > 23 or mi > 59:
+        return Reply("Horário inválido.", "briefing")
+    routines.schedule_briefing(f"{h:02d}:{mi:02d}")
+    return Reply(f"Briefing diário agendado pras {h:02d}:{mi:02d}.", "briefing")
+
+
+def h_clima(c):
+    t = c.get("t")
+    if t:
+        loc = context.geocode(t)
+        if not loc:
+            return Reply(f"Não encontrei '{t}'.", "clima")
+        return Reply(context.weather_text(context.weather(loc)), "clima")
+    return Reply(context.weather_text(context.weather()), "clima")
+
+
+def h_auditar(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    return Reply(ziptool.audit_text(p, ziptool.audit(p)), "auditar")
+
+
+def h_zip(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    report = ziptool.audit(p)
+    if report["findings"]:
+        r = Reply(
+            ziptool.audit_text(p, report) + "\nO zip levaria esses arquivos. Compactar mesmo assim?",
+            "zip",
+        )
+        return with_confirm(r, "zip", {"path": str(p)}, f"Compactar {p.name} mesmo com segredos no código")
+    return Reply(zip_text(p), "zip")
+
+
+def zip_text(p):
+    z = ziptool.make_zip(p)
+    return (
+        f"Zip criado: {z['zip']}\n{z['files']} arquivos, {actions.fmt_size(z['bytes_in'])} → "
+        f"{actions.fmt_size(z['bytes_out'])}. Ignorei node_modules, .venv, __pycache__, .git e .env."
+    )
+
+
+def h_git_status(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    return Reply(gittool.status_text(p.name, gittool.status(p)), "git")
+
+
+def h_git_diff(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    return Reply(gittool.diff_text(p), "git")
+
+
+def h_git_commit(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    s = gittool.suggest_message(p)
+    custom = c.get("msg")
+    message = custom or s["message"]
+    push = not c.get("local")
+    names = [n for _, n in s["files"]]
+    lines = [
+        f"Repositório {p.name} (branch {s['status']['branch']}), {len(names)} arquivo(s):",
+        *[f"  {xy.strip() or '?'}  {n}" for xy, n in s["files"][:12]],
+        f"Mensagem {'(sua)' if custom else 'sugerida'}: {message}",
+    ]
+    blocked = gittool.blocked_files(s["files"])
+    if blocked:
+        lines.append("Bloqueado: .env no commit (" + ", ".join(blocked) + "). Coloque no .gitignore antes.")
+        return Reply("\n".join(lines), "git")
+    if push and not s["status"]["remotes"]:
+        push = False
+        lines.append("Sem remote: farei só o commit local.")
+    lines.append("Vou rodar: git add -A, git commit" + (", git push." if push else "."))
+    label = f"{'Commit + push' if push else 'Commit local'} em {p.name}: {message}"
+    return with_confirm(Reply("\n".join(lines), "git"), "git_commit", {"path": str(p), "message": message, "push": push}, label)
+
+
+def h_git_push(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    st = gittool.status(p)
+    if not st["remotes"]:
+        return Reply("Sem remote configurado.", "git")
+    return with_confirm(Reply(f"Dar push de {st['branch']} em {p.name}?", "git"), "git_push", {"path": str(p)}, f"Push em {p.name}")
+
+
+def h_abrir_pasta(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    actions.open_folder(p)
+    return Reply(f"Abrindo a pasta {p.name}.", "acao")
+
+
+def h_abrir_vscode(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    actions.open_vscode(p)
+    return Reply(f"Abrindo {p.name} no VS Code.", "acao")
+
+
+def h_limpar_pycache(c):
+    p, err = project(c.get("t"))
+    if err:
+        return err
+    n, size = actions.pycache_preview(p)
+    if n == 0:
+        return Reply("Nenhum __pycache__ encontrado.", "acao")
+    r = Reply(f"Achei {n} pasta(s) __pycache__ ({actions.fmt_size(size)}) em {p.name}. Apagar?", "acao")
+    return with_confirm(r, "clean_pycache", {"path": str(p)}, f"Apagar {n} __pycache__ em {p.name}")
+
+
+def h_disco(c):
+    t = c.get("t")
+    p = None
+    if t:
+        p, err = project(t)
+        if err:
+            return err
+    return Reply(actions.disk_report(p), "disco")
+
+
+def h_clipboard(c):
+    return Reply(clipboard.analyze(clipboard.read_server()), "clipboard")
+
+
+def h_limpar_ruido(c):
+    r = brain.clean_noise()
+    if not any(r.values()):
+        return Reply("Nada pra limpar: o grafo já está sem ruído.", "limpeza")
+    return Reply(
+        f"Limpei {r['nodes']} nó(s), {r['edges']} relação(ões) e {r['knowledge']} item(ns) de conhecimento de ruído.",
+        "limpeza",
+    )
+
+
+def h_definir(c):
+    term = strip_article(c.get("t"))
+    key = text.norm(term)
+    if key in SELF_TERMS:
+        return variant("identidade")
+    if key in CLIP_TERMS:
+        term = clip_topic(term)
+    d = brain.define(term)
+    if d:
+        return Reply(d[0], "definir", edge_ids=d[1], sources=edge_links(d[1]))
+    return Reply(
+        f"Ainda não tenho uma definição de '{term}' na memória. "
+        f"Diga 'estude sobre {term}' ou 'aprenda que {term} é ...'.",
+        "definir_desconhecido",
+    )
+
+
+HANDLERS = {
+    name: globals()["h_" + name]
+    for name in {n for n, _ in COMMANDS}
+    if "h_" + name in globals()
+}
+
+
+def execute(p):
+    kind, d = p["kind"], p["payload"]
+    if kind == "git_commit":
+        r = gittool.commit(d["path"], d["message"], d["push"])
+        out = f"Commit feito: {d['message']}"
+        if d["push"]:
+            out += "\nPush: " + ("ok." if r["pushed"] else f"não concluído. {r['push_output']}")
+        return Reply(out, "git")
+    if kind == "git_push":
+        return Reply("Push: " + gittool.push(d["path"]), "git")
+    if kind == "zip":
+        return Reply(zip_text(d["path"]), "zip")
+    if kind == "clean_pycache":
+        n, size = actions.clean_pycache(d["path"])
+        return Reply(f"Apaguei {n} pasta(s) __pycache__ e liberei {actions.fmt_size(size)}.", "acao")
+    return Reply("Ação desconhecida.", "erro")
+
+
+def confirm(token=None, accept=True):
+    p = pending.take(token)
+    if not p:
+        return Reply("Não há nada pendente pra confirmar.", "confirmacao")
+    if not accept:
+        return Reply("Cancelado.", "confirmacao")
+    return execute(p)
+
+
+def wants_news(msg):
+    f = text.fold(msg)
+    toks = set(text.words(msg))
+    if toks & FIN_TECH or any(p in f for p in FIN_PHRASES):
+        return True
+    return any(t in TICKERS for t in re.findall(r"\b[A-Z]{2,5}\b", msg)) or bool(B3.search(msg))
+
+
+def has_news_word(msg):
+    return bool(set(text.words(msg)) & NEWS_WORDS)
+
+
+def news_query(msg):
+    m = re.search(r"(?i)not[ií]cias?\s+(?:sobre|de|do|da|dos|das)\s+(.+)$", msg)
+    return text.canon(m.group(1)) if m else text.canon(msg)
+
+
+def stats_reply():
+    s = brain.stats()
+    lines = [f"Conheço {s['nodes']} conceitos e {s['edges']} relações."]
+    if s["top"]:
+        lines.append("Mais fortes:")
+        lines += [f"  • {t['text']} (peso {t['weight']:.1f})" for t in s["top"][:5]]
+    return Reply("\n".join(lines), "conhecimento")
+
+
+def list_notes_reply():
+    n = context.list_notes()
+    return Reply(
+        "Notas:\n" + "\n".join(f"  #{x['id']} {x['text']}" for x in n) if n else "Sem notas.", "notas"
+    )
+
+
+def list_reminders_reply():
+    n = context.list_reminders()
+    return Reply(
+        "Lembretes:\n" + "\n".join(f"  #{x['id']} {context.when_label(x['due_at'])} — {x['text']}" for x in n)
+        if n
+        else "Sem lembretes pendentes.",
+        "lembretes",
+    )
+
+
+def repos_reply():
+    d = routines.dirty_repos()
+    if not d:
+        return Reply("Nenhum repositório cadastrado com mudanças pendentes.", "repos")
+    return Reply("Repos com mudanças:\n" + "\n".join(f"  {n}: {c} arquivo(s)" for n, c in d), "repos")
+
+
+def direct(intent):
+    if intent in replies.VARIANTS:
+        return variant(intent)
+    table = {
+        "clima": lambda: Reply(context.weather_text(context.weather()), "clima"),
+        "briefing": lambda: Reply(routines.briefing_text(), "briefing"),
+        "disco": lambda: Reply(actions.disk_report(), "disco"),
+        "clipboard": lambda: Reply(clipboard.analyze(clipboard.read_server()), "clipboard"),
+        "notas": list_notes_reply,
+        "lembretes": list_reminders_reply,
+        "treinar": lambda: h_treinar(Cmd("", re.match("", ""))),
+        "aliases": list_aliases,
+        "repos": repos_reply,
+        "conhecimento": stats_reply,
+    }
+    fn = table.get(intent)
+    return fn() if fn else variant("desconhecido")
+
+
+def fallback(msg):
+    explicit = has_news_word(msg)
+    hits = brain.search(msg, k=2, min_score=0.35)
+    strong = bool(hits and hits[0]["score"] >= 0.6)
+    if explicit or (wants_news(msg) and not strong):
+        return news_reply(news_query(msg), "noticias")
+    if hits:
+        body = " ".join(brain.fact_sentence(h) for h in hits)
+        ids = [h["id"] for h in hits]
+        return Reply(text.clip(body, 420), "memoria", edge_ids=ids, sources=edge_links(ids))
+    return variant("desconhecido")
+
+
+def route(msg):
+    if not msg:
+        return variant("vazio")
+    f = text.fold(msg)
+    if pending.has_any():
+        if YES.match(f):
+            return confirm(None, True)
+        if NO.match(f):
+            return confirm(None, False)
+    for name, rx in COMMANDS:
+        m = rx.match(f)
+        if m and name in HANDLERS:
+            return HANDLERS[name](Cmd(msg, m))
+    cls = classifier.classify(msg)
+    if cls and cls["score"] < 0.85 and (wants_news(msg) or has_news_word(msg)):
+        cls = None
+    if cls:
+        r = direct(cls["intent"])
+        r.example_id = cls["example_id"]
+        return r
+    return fallback(msg)
+
+
+def safe_route(msg):
+    try:
+        return route(msg)
+    except gittool.GitError as e:
+        return Reply(f"Git: {e}", "erro")
+    except actions.ActionError as e:
+        return Reply(f"Não fiz: {e}", "erro")
+    except Exception as e:
+        return Reply(f"Deu erro interno ({type(e).__name__}). Tente de outro jeito.", "erro")
+
+
+def finalize(query, reply):
+    cur = db.run(
+        "INSERT INTO replies(query,intent,text,variant_id,example_id,edge_ids,created_at) VALUES(?,?,?,?,?,?,?)",
+        (
+            query,
+            reply.intent,
+            reply.text,
+            reply.variant_id,
+            reply.example_id,
+            json.dumps(reply.edge_ids),
+            db.stamp(),
+        ),
+    )
+    return {
+        "id": cur.lastrowid,
+        "text": reply.text,
+        "intent": reply.intent,
+        "pending": reply.pending,
+        "data": reply.data,
+        "sources": reply.sources,
+    }
+
+
+def handle(message):
+    msg = (message or "").strip()
+    return finalize(msg, safe_route(msg))
+
+
+def handle_confirm(token, accept):
+    try:
+        reply = confirm(token, accept)
+    except (gittool.GitError, actions.ActionError) as e:
+        reply = Reply(f"Não fiz: {e}", "erro")
+    return finalize("confirmação", reply)
+
+
+def handle_clipboard(raw):
+    text_in = raw if raw else clipboard.read_server()
+    return finalize("clipboard", Reply(clipboard.analyze(text_in), "clipboard"))
+
+
+def bootstrap():
+    db.init()
+    classifier.seed()
+    replies.seed()
