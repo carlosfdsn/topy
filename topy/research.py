@@ -276,3 +276,26 @@ def gather(topic, feeds=None, include_news=True):
 
 def wiki_url(title):
     return "https://pt.wikipedia.org/wiki/" + quote(title.replace(" ", "_"))
+
+
+# Manchetes opinativas ou de mercado fora do foco de perguntas "como/onde <ação>".
+_OFF_FOCUS = re.compile(
+    r"\b(opiniao|opine|editorial|colunista|coluna|artigo|analise|analistas?|ibovespa|b3|bolsa|acoes|"
+    r"dolar|cotacao|cotacoes|fecha|fechamento|dispara|despenca|sobe|cai|preco alvo|recomendacao|"
+    r"projecao|previsao|vale a pena|bilhoes|milhoes)\b"
+)
+_GUIDE_HINT = re.compile(r"\b(como|onde|aonde|passo a passo|guia|tutorial|dicas?|aprenda|ensina|veja onde)\b")
+
+
+def guide_news(topic, items, limit=4):
+    """Filtra manchetes puramente opinativas/de bolsa (a menos que o próprio tema seja isso)
+    e põe primeiro as que parecem guia prático (como/onde/passo a passo)."""
+    topic_words = set(text.words(topic))
+    kept = []
+    for pos, item in enumerate(items):
+        folded = text.fold(item.get("title", ""))
+        if set(_OFF_FOCUS.findall(folded)) - topic_words:
+            continue
+        kept.append((0 if _GUIDE_HINT.search(folded) else 1, pos, item))
+    ranked = [i for _, _, i in sorted(kept, key=lambda t: (t[0], t[1]))]
+    return rank_news(topic, ranked, limit) if ranked else []

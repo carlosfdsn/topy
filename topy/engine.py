@@ -1,7 +1,9 @@
 import json
 import re
+import subprocess
 from datetime import datetime
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlparse
 
 from . import (
@@ -45,16 +47,46 @@ def _rx(p):
     return re.compile(p)
 
 
+GUIDE_VERBS = (
+    "comprar|vender|instalar|baixar|assinar|contratar|investir|alugar|abrir|criar|configurar|aprender|"
+    "emitir|tirar|pagar|cancelar|trocar|reservar|montar|fazer|declarar|economizar|comecar|consertar|resolver|ganhar"
+)
+
 COMMANDS = [
+    (
+        "nome_usuario",
+        _rx(
+            r"^(?:(?:voce\s+)?(?:sabe|lembra)\s+|(?:me\s+)?(?:diga|diz|fala)\s+)?"
+            r"(?:qual\s+(?:e\s+)?(?:o\s+)?|como\s+(?:e\s+)?(?:o\s+)?)?"
+            r"(?:meu\s+nome|(?:eu\s+)?me\s+chamo)(?:\s+(?:mesmo|hein|ne))?$"
+        ),
+    ),
+    (
+        "nome_topy",
+        _rx(
+            r"^(?:qual\s+(?:e\s+)?(?:o\s+)?(?:seu|teu)\s+nome|como\s+(?:e\s+)?(?:o\s+)?(?:seu|teu)\s+nome|"
+            r"como\s+(?:voce|vc|tu)\s+se\s+chama|quem\s+(?:e|eh)\s+(?:voce|vc|tu|topy)|quem\s+(?:voce|vc)\s+(?:e|eh))$"
+        ),
+    ),
     ("hora_data", _rx(r"^(?:que\s+horas?\s+sao|qual\s+(?:e\s+)?a\s+hora|que\s+dia\s+e\s+hoje|qual\s+(?:e\s+)?a\s+data(?:\s+de\s+hoje)?)$")),
     ("status_pc", _rx(r"^(?:status\s+pc|status\s+do\s+pc|status\s+do\s+computador|diagnostico\s+do\s+pc)$")),
     ("portas", _rx(r"^portas$")),
     ("matar", _rx(r"^matar\s+(?P<t>.+)$")),
     ("maiores_arquivos", _rx(r"^maiores\s+arquivos\s+(?P<t>.+)$")),
+    (
+        "listar_pasta",
+        _rx(
+            r"^(?P<p>o\s+que\s+(?:tem|ha|existe)\s+(?:nessa|nesta|na|dentro\s+da|dentro\s+dessa|dentro\s+desta)\s+(?:pasta|diretorio)"
+            r"|o\s+que\s+(?:tem|ha)\s+(?:em|dentro\s+de)"
+            r"|(?:listar|liste|lista|mostrar|mostre|ver)\s+(?:a\s+|o\s+conteudo\s+d[aeo]\s+)?(?:pasta|diretorio)"
+            r"|(?:listar|liste|lista)\s+(?:os\s+)?(?:arquivos|conteudo)\s+(?:d[aeo]\s+)?(?:pasta\s+)?"
+            r"|ls)(?:\s+(?P<t>.+))?$"
+        ),
+    ),
     ("organize_downloads", _rx(r"^organize\s+downloads$")),
     ("senha", _rx(r"^senha\s+(?P<n>\d{1,3})$")),
     ("pergunta_aberta", _rx(r"^(?:(?P<t>.+?)\s+vale\s+a\s+pena|como\s+funciona\s+(?P<u>.+?))\s*\??$")),
-    ("quem_sou", _rx(r"^(?:quem\s+eu\s+sou|o\s+que\s+voce\s+sabe\s+sobre\s+mim)\s*\??$")),
+    ("quem_sou", _rx(r"^(?:quem\s+eu\s+sou|quem\s+sou\s+eu|o\s+que\s+voce\s+sabe\s+sobre\s+mim)\s*\??$")),
     ("personalidade_topy", _rx(r"^(?:como\s+voce\s+descreveria\s+(?:a\s+)?sua\s+personalidade|qual\s+(?:e\s+)?sua\s+personalidade|como\s+e\s+sua\s+personalidade)\s*\??$")),
     ("personalidade_usuario", _rx(r"^(?:como\s+voce\s+descreveria\s+(?:a\s+)?minha\s+personalidade|qual\s+(?:e\s+)?minha\s+personalidade)\s*\??$")),
     ("comparar", _rx(r"^(?:qual\s+(?:e\s+)?a\s+)?diferen[cç]a\s+entre\s+(?P<a>.+?)\s+e\s+(?P<b>.+?)\s*\??$")),
@@ -102,6 +134,7 @@ COMMANDS = [
     ("clima", _rx(r"^(?:previsao(?:\s+do\s+tempo)?|tempo)(?:\s+(?:em|para|na|no)\s+(?P<t>.+))?$")),
     ("auditar", _rx(r"^(?:audite|auditar|auditoria)\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
     ("zip", _rx(r"^(?:zip|zipe|zipar|compacte|compactar)\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
+    ("git_auto_commit", _rx(r"^(?:git\s+)?auto\s*commit(?:ar)?\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
     (
         "git_commit",
         _rx(r"^(?:git\s+)?(?:commit|commitar|comite)(?P<local>\s+local)?\s+(?P<t>[^:]+?)(?:\s*:\s*(?P<msg>.+))?$"),
@@ -126,6 +159,13 @@ COMMANDS = [
     ),
     ("disco", _rx(r"^(?:disco|espaco\s+em\s+disco|df)(?:\s+(?:de\s+|do\s+|da\s+)?(?P<t>.+))?$")),
     ("clipboard", _rx(r"^(?:clipboard|area\s+de\s+transferencia|(?:le|leia|ler)\s+(?:meu\s+|o\s+)?clipboard)$")),
+    (
+        "como_onde",
+        _rx(
+            r"^(?P<q>como|onde|aonde|em\s+que\s+lugar)\s+(?:(?:eu\s+)?(?:posso|devo|consigo|faco\s+(?:para|pra)|da\s+(?:para|pra))\s+)?"
+            r"(?P<v>" + GUIDE_VERBS + r")\s+(?P<t>.+)$"
+        ),
+    ),
     (
         "definir",
         _rx(
@@ -166,6 +206,20 @@ class Cmd:
         except IndexError:
             return ""
         return self.msg[self.m.start(name) : self.m.end(name)].strip()
+
+
+    def path(self, name):
+        """Como get(), mas recupera o início do caminho (/, ~, ., \\, %, $) que a normalização
+        trocou por espaço; sem isso '/tmp' chegaria como 'tmp'."""
+        try:
+            if self.m.group(name) is None:
+                return ""
+        except IndexError:
+            return ""
+        s, e = self.m.span(name)
+        while s > 0 and self.m.string[s - 1] == " " and self.msg[s - 1] in "/~.\\%$\"'":
+            s -= 1
+        return self.msg[s:e].strip()
 
 
 def strip_article(t):
@@ -259,12 +313,46 @@ def h_matar(c):
 
 
 def h_maiores_arquivos(c):
-    root, items = system_tools.largest_files(c.get("t"))
+    root, items = system_tools.largest_files(c.path("t"))
     if not items:
         return Reply(f"Não encontrei arquivos em {root}.", "maiores_arquivos")
     lines = [f"10 maiores arquivos em {root}:"]
     lines.extend(f"{i}. {path.relative_to(root)} — {system_tools._format_size(size)}" for i, (size, path) in enumerate(items, 1))
     return Reply("\n".join(lines), "maiores_arquivos")
+
+
+def _resolve_dir(token):
+    p = paths.resolve(token)
+    if p is not None:
+        return p
+    if token.casefold() in {"downloads", "download", "pasta downloads"} or "%" in token or token.startswith("$"):
+        try:
+            return system_tools.resolve_folder(token)
+        except system_tools.SystemToolError:
+            return None
+    return None
+
+
+def h_listar_pasta(c):
+    raw = re.sub(r"(?i)^(?:de|do|da|em|na|no|dentro\s+d[aeo])\s+", "", c.path("t")).strip()
+    if not raw:
+        return Reply(
+            "Qual pasta? Ex.: listar pasta ~/projetos, ls meu-alias ou o que tem nessa pasta C:\\Users\\voce\\Downloads",
+            "listar_pasta",
+        )
+    target = _resolve_dir(raw)
+    if target is None:
+        return Reply(
+            f"Não achei a pasta '{raw}'. Use o caminho completo ou cadastre um alias: alias <nome> = {raw}",
+            "listar_pasta",
+        )
+    if not target.is_dir():
+        try:
+            size = system_tools._format_size(target.stat().st_size)
+        except OSError:
+            size = "tamanho desconhecido"
+        return Reply(f"'{target.name}' é um arquivo ({size}), não uma pasta. A pasta dele é {target.parent}.", "listar_pasta")
+    return Reply(system_tools.list_folder_text(system_tools.list_folder(target)), "listar_pasta")
 
 
 def h_organize_downloads(c):
@@ -290,11 +378,52 @@ def h_senha(c):
     return Reply(f"Senha forte de {length} caracteres gerada e copiada para o clipboard. Não registrei o conteúdo da senha no histórico.", "senha")
 
 
+NAME_RX = re.compile(
+    r"^(?:meu\s+nome(?:\s+completo)?\s+(?:e|eh)|(?:eu\s+)?me\s+chamo|pode\s+me\s+chamar\s+de|me\s+chame\s+de)\s+(?P<n>.+)$"
+)
+NAME_SUBJECTS = {"meu nome", "meu nome completo"}
+NAME_HINT = re.compile(r"\b(?:meu\s+nome|me\s+chamo)\b")
+NAME_HOWTO = "aprenda que meu nome é <nome>"
+
+
+def user_name():
+    """Nome que o USUÁRIO ensinou (nunca o do Topy); o mais recente vence."""
+    rows = db.rows(
+        "SELECT subject, object FROM edges WHERE (subject='usuario' AND relation='ensinou') "
+        "OR (subject='meu nome' AND relation='é') ORDER BY updated_at DESC, id DESC"
+    )
+    for r in rows:
+        obj = r["object"].strip()
+        if r["subject"] == "meu nome":
+            return text.canon(obj)
+        m = NAME_RX.match(text.fold(obj).rstrip(" .!"))
+        if m:
+            return text.canon(obj[m.start("n") : m.end("n")])
+    return None
+
+
+def h_nome_usuario(c):
+    name = user_name()
+    if name:
+        return Reply(f"Seu nome é {name}.", "identidade_usuario")
+    return Reply(
+        f"Ainda não sei o seu nome — você não me contou. Pra eu guardar, diga: '{NAME_HOWTO}'.",
+        "identidade_usuario",
+    )
+
+
+def h_nome_topy(c):
+    return variant("identidade")
+
+
 def h_quem_sou(c):
     facts = db.rows("SELECT relation, object FROM edges WHERE subject='usuario' ORDER BY updated_at DESC, id DESC LIMIT 30")
+    name = user_name()
     saved = []
     for row in facts:
         fact = text.clip_sentences(row["object"].rstrip(".") + ".", 180, strict=True)
+        if fact and NAME_RX.match(text.fold(fact).rstrip(" .!")):
+            continue
         if fact and text.norm(fact) not in {text.norm(x) for x in saved}:
             saved.append(fact)
     loc = context.get_location()
@@ -303,9 +432,13 @@ def h_quem_sou(c):
         method = {"gps": "GPS", "ip": "IP aproximado", "manual": "localização definida"}.get(loc["source"], "localização")
         location = f"Localização atual: {loc['name']} ({method})."
     lines = ["O que tenho salvo sobre você:"]
+    if name:
+        lines.append(f"• Seu nome é {name}.")
     lines.extend(f"• {x}" for x in saved[:12])
-    if not saved:
+    if not saved and not name:
         lines.append("Ainda não tenho fatos pessoais salvos.")
+    if not name:
+        lines.append(f"Ainda não sei seu nome. Diga: '{NAME_HOWTO}'.")
     if location:
         lines.append(location)
     return Reply("\n".join(lines), "identidade_usuario")
@@ -482,6 +615,80 @@ def h_pergunta_aberta(c):
     return Reply("\n".join(lines), "pesquisa_aberta", sources=links)
 
 
+def _guide_topic(raw):
+    topic = text.canon(raw)
+    for _ in range(3):
+        shorter = re.sub(
+            r"(?i)^(?:em|de|do|da|dos|das|no|na|nos|nas|para|pra|um|uma|uns|umas|o|a|os|as)\s+", "", topic
+        )
+        if shorter == topic:
+            break
+        topic = shorter
+    return topic
+
+
+def h_como_onde(c):
+    ask, verb = c.get("q").lower(), c.get("v").lower()
+    topic = _guide_topic(c.get("t"))
+    if not topic:
+        return Reply(f"{verb.capitalize()} o quê? Ex.: {ask} {verb} bitcoin", "como_onde")
+    action = f"{verb} {text.canon(c.get('t'))}"
+    where = ask != "como"
+    summary, sources = "", []
+    known = brain.define(topic)
+    if known:
+        summary = text.clip_sentences(text.dedupe_text(known[0]), 260)
+        sources.extend(edge_links(known[1]))
+    else:
+        try:
+            wiki = research.wikipedia(topic)
+        except Exception:
+            wiki = None
+        if wiki:
+            summary = text.clip_sentences(text.dedupe_text(wiki["extract"]), 260)
+            item = link("pt.wikipedia.org", wiki.get("url") or research.wiki_url(wiki["title"]), wiki["title"])
+            if item:
+                sources.append(item)
+    try:
+        guides = research.web(f"{ask} {action}")
+    except Exception:
+        guides = []
+    articles = []
+    if not guides:
+        try:
+            articles = research.guide_news(action, research.news(action, 10))
+        except Exception:
+            articles = []
+    lines = []
+    if summary:
+        lines.append(f"Sobre {topic}: {summary}")
+    if guides or articles:
+        if lines:
+            lines.append("")
+        lines.append(f"{'Onde' if where else 'Como'} {action} — {'resultados práticos' if guides else 'matérias relacionadas'}")
+    for g in guides:
+        lines.append(f"• {g['title']} — {g['domain']}")
+        lines.append(f"  {text.clip(g['snippet'], 150)}")
+        lines.append(f"  {g['url']}")
+        item = link(g["domain"], g["url"], g["title"])
+        if item:
+            sources.append(item)
+    for n in articles:
+        lines.append(f"• {text.strip_outlets(n['title'], [n.get('source', '')]).rstrip('.')}" + (f" — {n['source']}" if n.get("source") else ""))
+        if n.get("link"):
+            lines.append(f"  {n['link']}")
+        item = link(n.get("source") or domain(n.get("link")), n.get("link", ""), n.get("title", ""))
+        if item:
+            sources.append(item)
+    if not (guides or articles):
+        lines.append(
+            ("\n" if summary else "")
+            + f"Não achei um guia confiável para '{ask} {action}' agora (ou estou sem internet). "
+            f"Posso estudar o tema com 'estude sobre {topic}'."
+        )
+    return Reply("\n".join(lines), "como_onde", edge_ids=known[1] if known else [], sources=sources)
+
+
 def h_estudar(c):
     topic = clip_topic(c.get("t"))
     if not topic:
@@ -528,6 +735,10 @@ def h_ensinar(c):
     obj = raw[m.end() :].strip()
     if not subject or not obj:
         return Reply("Não entendi o fato. Ex.: aprenda que Python é uma linguagem de programação", "ensinar")
+    if text.norm(subject) in NAME_SUBJECTS and rel == "é":
+        name = text.canon(obj)
+        eid = brain.learn("usuário", "ensinou", f"meu nome é {name}", "usuario", 2.0)
+        return Reply(f"Anotado: seu nome é {name}.", "ensinar", edge_ids=[eid] if eid else [])
     eid = brain.learn(subject, rel, obj, "usuario", 2.0)
     row = db.row("SELECT weight FROM edges WHERE id=?", (eid,))
     again = row and row["weight"] > 2.0
@@ -748,30 +959,86 @@ def h_git_diff(c):
     return Reply(gittool.diff_text(p), "git")
 
 
-def h_git_commit(c):
-    p, err = project(c.get("t"))
+COMMIT_RAW = re.compile(
+    r"^\s*(?:git\s+)?(?:auto[\s-]*)?(?:commit|commitar|comite)(?:\s+local)?\s+(?P<t>[^:]+?)(?:\s*:\s*(?P<msg>.+))?\s*$",
+    re.I | re.S,
+)
+
+
+def _commit_args(c):
+    """Alvo e mensagem própria lidos da mensagem original (a normalização apaga o ':')."""
+    m = COMMIT_RAW.match(c.msg)
+    if m:
+        return m.group("t").strip(), (m.group("msg") or "").strip()
+    return c.get("t"), ""
+
+
+def _first_remote(remotes):
+    return "origin" if "origin" in remotes else next(iter(remotes))
+
+
+def h_git_auto_commit(c):
+    """Commit imediato com mensagem Conventional Commits gerada; depois pergunta sobre o push."""
+    token, custom = _commit_args(c)
+    p, err = project(token)
     if err:
         return err
     s = gittool.suggest_message(p)
-    custom = c.get("msg")
-    message = custom or s["message"]
-    push = not c.get("local")
+    st, names = s["status"], [n for _, n in s["files"]]
+    blocked = gittool.blocked_files(s["files"])
+    if blocked:
+        return Reply(
+            f"Não commitei {p.name}: .env no commit ({', '.join(blocked)}). Coloque no .gitignore antes.", "git"
+        )
+    message = custom or s["full"]
+    result = gittool.commit(p, message, push=False)
+    head = f"Commit feito em {p.name} (branch {st['branch']}" + (f", {result['hash']}" if result.get("hash") else "") + "):"
+    lines = [
+        head,
+        message.splitlines()[0],
+        f"{len(names)} arquivo(s):",
+        *[f"  {xy.strip() or '?'}  {n}" for xy, n in s["files"][:12]],
+    ]
+    if len(names) > 12:
+        lines.append(f"  … e mais {len(names) - 12}")
+    if not st["remotes"]:
+        lines.append("Sem remote configurado: o commit ficou só local.")
+        return Reply("\n".join(lines), "git")
+    remote = _first_remote(st["remotes"])
+    lines.append(
+        f"\nQuer publicar agora (git push de {st['branch']} para {remote})? "
+        "Responda 'sim' para enviar ou 'não' para manter só o commit local."
+    )
+    return with_confirm(
+        Reply("\n".join(lines), "git"),
+        "git_push",
+        {"path": str(p), "name": p.name, "branch": st["branch"], "after_commit": True},
+        f"Push de {st['branch']} em {p.name} ({remote})",
+    )
+
+
+def h_git_commit(c):
+    if not c.get("local"):
+        return h_git_auto_commit(c)
+    token, custom = _commit_args(c)
+    p, err = project(token)
+    if err:
+        return err
+    s = gittool.suggest_message(p)
+    message = custom or s["full"]
     names = [n for _, n in s["files"]]
     lines = [
         f"Repositório {p.name} (branch {s['status']['branch']}), {len(names)} arquivo(s):",
         *[f"  {xy.strip() or '?'}  {n}" for xy, n in s["files"][:12]],
-        f"Mensagem {'(sua)' if custom else 'sugerida'}: {message}",
+        f"Mensagem {'(sua)' if custom else 'sugerida'}: {message.splitlines()[0]}",
     ]
     blocked = gittool.blocked_files(s["files"])
     if blocked:
         lines.append("Bloqueado: .env no commit (" + ", ".join(blocked) + "). Coloque no .gitignore antes.")
         return Reply("\n".join(lines), "git")
-    if push and not s["status"]["remotes"]:
-        push = False
-        lines.append("Sem remote: farei só o commit local.")
-    lines.append("Vou rodar: git add -A, git commit" + (", git push." if push else "."))
-    label = f"{'Commit + push' if push else 'Commit local'} em {p.name}: {message}"
-    return with_confirm(Reply("\n".join(lines), "git"), "git_commit", {"path": str(p), "message": message, "push": push}, label)
+    lines.append("Vou rodar: git add -A, git commit (sem push).")
+    label = f"Commit local em {p.name}: {message.splitlines()[0]}"
+    return with_confirm(Reply("\n".join(lines), "git"), "git_commit", {"path": str(p), "message": message, "push": False}, label)
 
 
 def h_git_push(c):
@@ -980,7 +1247,14 @@ def execute(p):
             out += "\nPush: " + ("ok." if r["pushed"] else f"não concluído. {r['push_output']}")
         return Reply(out, "git")
     if kind == "git_push":
-        return Reply("Push: " + gittool.push(d["path"]), "git")
+        name = d.get("name") or Path(d["path"]).name
+        try:
+            out = gittool.push(d["path"])
+        except (gittool.GitError, subprocess.SubprocessError) as e:
+            tail = " O commit continua salvo localmente." if d.get("after_commit") else ""
+            return Reply(f"Push não concluído em {name}: {e}.{tail}", "git")
+        branch = f" ({d['branch']})" if d.get("branch") else ""
+        return Reply(f"Push feito em {name}{branch}: {out}", "git")
     if kind == "zip":
         return Reply(zip_text(d["path"]), "zip")
     if kind == "clean_pycache":
@@ -1001,6 +1275,12 @@ def confirm(token=None, accept=True):
     if not p:
         return Reply("Não há nada pendente pra confirmar.", "confirmacao")
     if not accept:
+        if p["kind"] == "git_push" and p["payload"].get("after_commit"):
+            name = p["payload"].get("name") or Path(p["payload"]["path"]).name
+            return Reply(
+                f"Beleza, não publiquei. O commit ficou só local em {name}; quando quiser enviar: push {name}.",
+                "confirmacao",
+            )
         return Reply("Cancelado.", "confirmacao")
     return execute(p)
 
@@ -1134,6 +1414,8 @@ def route(msg):
     cls = classifier.classify(f)
     if cls and cls["score"] < 0.85 and (wants_news(msg) or has_news_word(msg)):
         cls = None
+    if cls and cls["intent"] == "identidade" and NAME_HINT.search(f):
+        return h_nome_usuario(Cmd(msg, re.match("", "")))
     if cls:
         r = direct(cls["intent"])
         r.example_id = cls["example_id"]
@@ -1146,6 +1428,8 @@ def safe_route(msg):
         return route(msg)
     except gittool.GitError as e:
         return Reply(f"Git: {e}", "erro")
+    except subprocess.TimeoutExpired:
+        return Reply("O git demorou demais e foi interrompido. Tente de novo.", "erro")
     except actions.ActionError as e:
         return Reply(f"Não fiz: {e}", "erro")
     except system_tools.SystemToolError as e:
@@ -1187,6 +1471,8 @@ def handle_confirm(token, accept):
         reply = confirm(token, accept)
     except (gittool.GitError, actions.ActionError, system_tools.SystemToolError) as e:
         reply = Reply(f"Não fiz: {e}", "erro")
+    except subprocess.TimeoutExpired:
+        reply = Reply("O git demorou demais e foi interrompido. Tente de novo.", "erro")
     return finalize("confirmação", reply)
 
 

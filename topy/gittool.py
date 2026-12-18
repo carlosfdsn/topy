@@ -164,6 +164,61 @@ def _target(names):
     return f"{len(short)} arquivos"
 
 
+def _is_new(xy):
+    return xy == "??" or "A" in xy
+
+
+def _is_removed(xy):
+    return "D" in xy
+
+
+def _category(name):
+    if _is_doc(name):
+        return "documentação"
+    if _is_test(name):
+        return "testes"
+    if _is_config(name):
+        return "configuração"
+    return "código"
+
+
+def message_body(files, per_group=6):
+    """Corpo do commit: arquivos agrupados por categoria, com marcas de novo/removido."""
+    if len(files) < 2:
+        return ""
+    groups = {}
+    for xy, name in files:
+        mark = " (novo)" if _is_new(xy) else " (removido)" if _is_removed(xy) else ""
+        groups.setdefault(_category(name), []).append(Path(name).name + mark)
+    lines = []
+    for label in ("código", "testes", "documentação", "configuração"):
+        items = groups.get(label)
+        if not items:
+            continue
+        shown = ", ".join(items[:per_group])
+        extra = f" e mais {len(items) - per_group}" if len(items) > per_group else ""
+        lines.append(f"- {label}: {shown}{extra}")
+    return "\n".join(lines)
+
+
+def _subject_desc(kind, files):
+    names = [n for _, n in files]
+    if all(_is_removed(xy) for xy, _ in files):
+        return f"remove {_target(names)}"
+    if kind == "docs":
+        return f"atualiza documentação ({_target(names)})"
+    if kind == "test":
+        return f"atualiza testes ({_target(names)})"
+    code = [(xy, n) for xy, n in files if _category(n) == "código"] or files
+    code_names = [n for _, n in code]
+    if kind == "feat":
+        added = [n for xy, n in code if _is_new(xy)]
+        return f"adiciona {_target(added)}" if added else f"amplia {_target(code_names)}"
+    if kind == "fix":
+        return f"corrige {_target(code_names)}"
+    return f"atualiza {_target(names)}"
+
+
 def suggest_message(path):
     st = status(path)
     files = st["changes"]
@@ -172,20 +227,17 @@ def suggest_message(path):
     kind = classify(files, _diff(path))
     names = [n for _, n in files]
     scope = _scope(names)
-    if all(xy.strip() == "D" or "D" in xy for xy, _ in files):
-        desc = f"remove {_target(names)}"
-    elif kind == "docs":
-        desc = f"atualiza documentação ({_target(names)})"
-    elif kind == "test":
-        desc = f"atualiza testes ({_target(names)})"
-    elif kind == "feat":
-        desc = f"adiciona {_target(names)}"
-    elif kind == "fix":
-        desc = f"corrige {_target(names)}"
-    else:
-        desc = f"atualiza {_target(names)}"
     head = f"{kind}({scope})" if scope else kind
-    return {"message": f"{head}: {desc}", "type": kind, "files": files, "status": st}
+    subject = f"{head}: {_subject_desc(kind, files)}"
+    body = message_body(files)
+    return {
+        "message": subject,
+        "body": body,
+        "full": f"{subject}\n\n{body}" if body else subject,
+        "type": kind,
+        "files": files,
+        "status": st,
+    }
 
 
 def blocked_files(files):
@@ -207,7 +259,8 @@ def commit(path, message, push=True):
     code, out, err = _git(path, "commit", "-m", message)
     if code != 0:
         raise GitError("git commit falhou: " + (err.strip() or out.strip()))
-    result = {"committed": True, "pushed": False, "push_output": ""}
+    _, short, _ = _git(path, "rev-parse", "--short", "HEAD")
+    result = {"committed": True, "pushed": False, "push_output": "", "hash": short.strip()}
     if push:
         if not st["remotes"]:
             result["push_output"] = "sem remote configurado; commit ficou só local."

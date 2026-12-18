@@ -289,6 +289,53 @@ def largest_files(folder: str, limit: int = 10):
     return root, found[:limit]
 
 
+LIST_LIMIT = 50
+
+
+def list_folder(root, limit: int = LIST_LIMIT):
+    """Primeiro nível de uma pasta: subpastas primeiro, depois arquivos (ordem alfabética).
+    Entradas que dão erro de permissão são ignoradas e contadas em `skipped`."""
+    root = Path(root)
+    dirs, files, skipped = [], [], 0
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if entry.is_dir():
+                        dirs.append((entry.name, None))
+                    else:
+                        files.append((entry.name, entry.stat(follow_symlinks=False).st_size))
+                except OSError:
+                    skipped += 1
+    except PermissionError as exc:
+        raise SystemToolError("sem permissão para ler essa pasta.") from exc
+    except OSError as exc:
+        raise SystemToolError("não consegui ler essa pasta.") from exc
+    dirs.sort(key=lambda x: x[0].casefold())
+    files.sort(key=lambda x: x[0].casefold())
+    entries = dirs + files
+    return {
+        "root": root, "entries": entries[:limit], "hidden": entries[limit:],
+        "dirs": len(dirs), "files": len(files), "skipped": skipped,
+    }
+
+
+def list_folder_text(info) -> str:
+    dirs, files, hidden = info["dirs"], info["files"], info["hidden"]
+    if not dirs and not files:
+        out = [f"📂 {info['root']} — pasta vazia."]
+    else:
+        out = [f"📂 {info['root']} — {dirs} pasta(s), {files} arquivo(s)"]
+        for name, size in info["entries"]:
+            out.append(f"📁 {name}/" if size is None else f"📄 {name} — {_format_size(size)}")
+        if hidden:
+            h_dirs = sum(1 for _, size in hidden if size is None)
+            out.append(f"… e mais {len(hidden)} item(ns) não exibido(s) ({h_dirs} pasta(s), {len(hidden) - h_dirs} arquivo(s)).")
+    if info["skipped"]:
+        out.append(f"({info['skipped']} item(ns) ignorado(s) por erro de permissão.)")
+    return "\n".join(out)
+
+
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".tif", ".tiff", ".heic"}
 ZIP_EXT = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"}
 INSTALL_EXT = {".exe", ".msi", ".msix", ".appx", ".deb", ".rpm", ".dmg", ".pkg", ".apk"}
