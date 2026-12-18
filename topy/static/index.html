@@ -180,6 +180,11 @@ h3{margin:14px 0 6px;font-size:13px;color:var(--mute);font-weight:600;text-trans
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media (max-width:640px){.locbtn span{display:none}.locbtn{padding:6px 8px}}
 @media (max-width:520px){nav button{padding:6px 9px;font-size:12.5px}.col{max-width:86%}header{gap:8px}}
+.agent-roster{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:0 0 12px}
+.agent-profile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 4px;border:1px solid var(--line);border-radius:14px;background:var(--panel);font-size:12px;font-weight:650;text-align:center}
+.agent-profile .agent-avatar{width:48px;height:48px;margin:0;box-shadow:0 0 0 2px var(--agent-color,var(--acc2))}
+.agent-turn{display:flex;align-items:flex-start;gap:8px;margin:10px 0}.agent-avatar{width:34px;height:34px;padding:0;box-shadow:none;flex:none;object-fit:cover;border-radius:50%}.agent-turn .who{font-weight:700}
+@media(max-width:420px){.agent-roster{gap:5px}.agent-profile{font-size:11px;padding:8px 2px}.agent-profile .agent-avatar{width:40px;height:40px}}
 </style>
 </head>
 <body>
@@ -257,7 +262,36 @@ function avatar() {
   img.onerror = () => img.replaceWith(fallbackTile());
   return img;
 }
-$("#logo").onerror = (e) => { const t = fallbackTile(); t.className = "logo fb"; e.target.replaceWith(t); };
+const AGENT_STYLE = {
+  nexo: { name: "Nexo", color: "#7B84D6", image: "agente1.jpeg" },
+  duvida: { name: "Dúvida", color: "#5B657A", image: "agente2.jpeg" },
+  faisca: { name: "Faísca", color: "#F5A623", image: "agente3.jpeg" },
+  forja: { name: "Forja", color: "#2EC27E", image: "agente4.jpeg" },
+  eco: { name: "Eco", color: "#E86F9A", image: "agente5.jpeg" }
+};
+function agentAvatar(id, sizeClass = "agent-avatar", imageName) {
+  const a = AGENT_STYLE[id] || AGENT_STYLE.nexo;
+  const img = el("img", "avatar " + sizeClass);
+  img.src = "/static/" + (imageName || a.image);
+  img.alt = a.name;
+  img.width = img.height = sizeClass.includes("profile") ? 48 : 34;
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.style.setProperty("--agent-color", a.color);
+  img.onerror = () => { img.onerror = null; img.src = LOGO; };
+  return img;
+}
+function renderAgentRoster(profiles) {
+  const roster = el("div", "agent-roster");
+  (profiles || Object.entries(AGENT_STYLE).map(([id, a]) => ({ id, ...a }))).forEach((a) => {
+    const item = el("div", "agent-profile");
+    item.style.setProperty("--agent-color", a.color);
+    item.append(agentAvatar(a.id, "agent-avatar profile-avatar", a.image));
+    item.append(el("span", "", a.name));
+    roster.append(item);
+  });
+  return roster;
+}$("#logo").onerror = (e) => { const t = fallbackTile(); t.className = "logo fb"; e.target.replaceWith(t); };
 (function favicon() {
   const link = document.querySelector("link[rel=icon]");
   const svg = () => { link.type = "image/svg+xml"; link.href = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#f3f4ff"/><text x="32" y="45" font-family="system-ui,sans-serif" font-size="38" font-weight="700" text-anchor="middle" fill="#4b57c8">T</text></svg>'); };
@@ -368,7 +402,10 @@ function addMsg(text, me, extra, animate, time) {
   const row = el("div", "m " + (me ? "me" : "bot"));
   const col = el("div", "col");
   const helpData = !me && extra && extra.data && extra.data.help;
-  const bubble = el("div", "bubble"); const items = helpData ? [] : richText(bubble, text);
+  const bubble = el("div", "bubble");
+  const debateData = !me && extra && extra.data && extra.data.debate;
+  const items = helpData || debateData ? [] : richText(bubble, text);
+  if (debateData) bubble.append(renderDebate(debateData));
   col.append(helpData ? helpCards(helpData) : bubble);
   const pills = !me && extra && sourcePills(extra.sources);
   if (pills) col.append(pills);
@@ -391,7 +428,7 @@ function addMsg(text, me, extra, animate, time) {
   col.append(meta);
   if (me) row.append(col); else row.append(avatar(), col);
   log.append(row); log.scrollTop = log.scrollHeight;
-  if (animate && !me && !helpData) { col.classList.add("typing"); reveal(items, () => col.classList.remove("typing")); }
+  if (animate && !me && !helpData && !debateData) { col.classList.add("typing"); reveal(items, () => col.classList.remove("typing")); }
   else items.forEach((i) => setT(i, i.full));
 }
 function thinking(text) { // orbe pulsando enquanto o Topy busca/responde (aparece após ~120 ms)
@@ -501,13 +538,14 @@ $("#clean").onclick = async () => {
 /* ---------- agentes ---------- */
 function renderDebate(d) {
   const c = el("div", "card"); c.append(el("div", "t", "Debate · " + d.topic));
-  (d.turns || []).forEach((t) => { const p = el("div"); p.append(el("span", "who", t.nome + " "), document.createTextNode("(" + t.papel + "): " + t.text)); c.append(p); });
+  (d.turns || []).forEach((t) => { const p = el("div", "agent-turn"); p.append(agentAvatar(t.agent, "agent-avatar", t.avatar), el("span", "who", t.nome + " "), document.createTextNode("(" + t.papel + "): " + t.text)); c.append(p); });
   if (!d.turns || !d.turns.length) c.append(el("div", "empty", "Sem dados no grafo pra esse tema. Peça: estude sobre " + d.topic));
   return c;
 }
 async function loadDebates() {
   const b = $("#abody"); skeleton(b, 3);
-  const d = await api("/api/debates"); b.replaceChildren();
+  const [d, roster] = await Promise.all([api("/api/debates"), api("/api/agents")]);
+  b.replaceChildren(renderAgentRoster(roster.items));
   if (!d.items.length) b.append(el("div", "empty", "Nenhum debate ainda."));
   d.items.forEach((x) => b.append(renderDebate(x)));
 }

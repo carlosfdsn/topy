@@ -13,11 +13,16 @@ def test_learn_increments_weight(env):
 
 def test_define_from_memory_never_calls_news(env):
     brain.learn("Python", "é", "uma linguagem de programação", "t", 2.0)
+
     r = engine.handle("o que é python?")
     assert r["text"].startswith("Python é uma linguagem")
     assert r["intent"] == "definir"
+
     r2 = engine.handle("o que é blockchain")
-    assert "Ainda não tenho" in r2["text"]
+
+    assert r2["intent"] == "definir"
+    assert "blockchain" in r2["text"].lower()
+    assert "Ainda não tenho" not in r2["text"]
     assert env == []
 
 

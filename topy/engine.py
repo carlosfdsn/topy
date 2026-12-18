@@ -42,6 +42,12 @@ def _rx(p):
 
 
 COMMANDS = [
+    ("status_pc", _rx(r"^(?:status\s+do\s+pc|status\s+do\s+computador|diagnostico\s+do\s+pc)$")),
+    ("pergunta_aberta", _rx(r"^(?:(?P<t>.+?)\s+vale\s+a\s+pena|como\s+funciona\s+(?P<u>.+?))\s*\??$")),
+    ("quem_sou", _rx(r"^(?:quem\s+eu\s+sou|o\s+que\s+voce\s+sabe\s+sobre\s+mim)\s*\??$")),
+    ("personalidade_topy", _rx(r"^(?:como\s+voce\s+descreveria\s+(?:a\s+)?sua\s+personalidade|qual\s+(?:e\s+)?sua\s+personalidade|como\s+e\s+sua\s+personalidade)\s*\??$")),
+    ("personalidade_usuario", _rx(r"^(?:como\s+voce\s+descreveria\s+(?:a\s+)?minha\s+personalidade|qual\s+(?:e\s+)?minha\s+personalidade)\s*\??$")),
+    ("comparar", _rx(r"^(?:qual\s+(?:e\s+)?a\s+)?diferen[cç]a\s+entre\s+(?P<a>.+?)\s+e\s+(?P<b>.+?)\s*\??$")),
     ("agendar_estudo", _rx(r"^(?:agende|agendar|programe)\s+(?:o\s+)?estudo\s+(?:de|sobre)\s+(?P<t>.+)$")),
     ("remover_estudo", _rx(r"^(?:pare|cancele|remova)\s+(?:o\s+)?estudo\s+(?:de|sobre)\s+(?P<t>.+)$")),
     ("listar_estudos", _rx(r"^(?:meus\s+)?estudos\s+agendados$")),
@@ -74,7 +80,8 @@ COMMANDS = [
         "localizacao_auto",
         _rx(r"^(?:(?:use|usar|volte\s+para)\s+(?:a\s+)?(?:minha\s+)?localizacao\s+(?:automatica|atual)|localizacao\s+automatica)$"),
     ),
-    ("onde_estou", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:moro|estou|to|tou|vivo|fico|resido)\s*\??$")),
+    ("onde_moro", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:moro|resido|vivo)\s*\??$")),
+    ("onde_estou", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:estou|to|tou|fico)\s*\??$")),
     (
         "onde_estou",
         _rx(r"^(?:qual\s+(?:e\s+)?(?:a\s+)?minha\s+(?:cidade|localizacao)|em\s+que\s+cidade\s+(?:eu\s+)?(?:estou|moro|to))\s*\??$"),
@@ -207,6 +214,239 @@ def project(token):
 def with_confirm(reply, kind, payload, label):
     reply.pending = {"token": pending.create(kind, payload, label), "label": label}
     return reply
+
+
+def h_status_pc(c):
+    import os
+    import platform
+    import shutil
+
+    root = __import__("pathlib").Path.home()
+    usage = shutil.disk_usage(root)
+    lines = [
+        f"Sistema: {platform.system()} {platform.release()} ({platform.machine()}).",
+        f"Processador: {platform.processor() or 'não identificado'}; {os.cpu_count() or '?'} núcleo(s) lógico(s).",
+        f"Disco principal: {usage.free / 1024**3:.1f} GB livres de {usage.total / 1024**3:.1f} GB.",
+    ]
+    memory = None
+    try:
+        if platform.system() == "Windows":
+            import ctypes
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            state = MEMORYSTATUSEX()
+            state.dwLength = ctypes.sizeof(state)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
+                memory = (state.ullTotalPhys, state.ullAvailPhys, state.dwMemoryLoad)
+        elif platform.system() == "Linux":
+            values = {}
+            with open("/proc/meminfo", encoding="ascii") as meminfo:
+                for line in meminfo:
+                    key, value = line.split(":", 1)
+                    if key in ("MemTotal", "MemAvailable"):
+                        values[key] = int(value.strip().split()[0]) * 1024
+            if values.get("MemTotal"):
+                total, available = values["MemTotal"], values.get("MemAvailable", 0)
+                memory = (total, available, round((total - available) / total * 100))
+    except (OSError, AttributeError, ValueError):
+        memory = None
+    if memory:
+        total, available, percent = memory
+        lines.append(f"Memória RAM: {available / 1024**3:.1f} GB disponíveis de {total / 1024**3:.1f} GB ({percent}% em uso).")
+    else:
+        lines.append("Memória RAM: leitura não disponível neste sistema.")
+    return Reply("\n".join(lines), "status_pc")
+
+
+def h_quem_sou(c):
+    facts = db.rows("SELECT relation, object FROM edges WHERE subject='usuario' ORDER BY updated_at DESC, id DESC LIMIT 30")
+    saved = []
+    for row in facts:
+        fact = text.clip_sentences(row["object"].rstrip(".") + ".", 180, strict=True)
+        if fact and text.norm(fact) not in {text.norm(x) for x in saved}:
+            saved.append(fact)
+    loc = context.get_location()
+    location = ""
+    if loc.get("source") in ("gps", "ip", "manual") and context.city_name():
+        method = {"gps": "GPS", "ip": "IP aproximado", "manual": "localização definida"}.get(loc["source"], "localização")
+        location = f"Localização atual: {loc['name']} ({method})."
+    lines = ["O que tenho salvo sobre você:"]
+    lines.extend(f"• {x}" for x in saved[:12])
+    if not saved:
+        lines.append("Ainda não tenho fatos pessoais salvos.")
+    if location:
+        lines.append(location)
+    elif loc.get("name"):
+        lines.append(f"Localização disponível: {loc['name']} (padrão, não confirmada).")
+    return Reply("\n".join(lines), "identidade_usuario")
+
+
+def h_personalidade_topy(c):
+    return Reply(
+        "Minha personalidade é definida pelo modo como fui projetado, não por sentimentos ou experiências próprias. "
+        "Procuro ser direto, curioso, organizado e cuidadoso com a precisão. "
+        "Devo explicar meu raciocínio de forma verificável, admitir quando não sei, separar fatos de hipóteses "
+        "e corrigir respostas quando encontro evidências melhores. Posso adaptar o tom à conversa, mas não devo "
+        "inventar opiniões, memórias ou emoções.\n\n"
+        "Na prática: sou um assistente experimental baseado em regras, memória, pesquisa e relações de conhecimento; "
+        "não sou um modelo de linguagem e minhas capacidades dependem dos módulos implementados.",
+        "personalidade_topy",
+    )
+
+
+def h_personalidade_usuario(c):
+    rows = db.rows(
+        "SELECT relation, object FROM edges WHERE subject IN ('usuario','eu','carlos') "
+        "ORDER BY updated_at DESC, id DESC LIMIT 30"
+    )
+    facts, seen = [], set()
+    for row in rows:
+        value = text.clip_sentences(row["object"].rstrip(".") + ".", 180, strict=True)
+        key = text.norm(value)
+        if value and key not in seen:
+            facts.append(value)
+            seen.add(key)
+    if not facts:
+        return Reply(
+            "Ainda não tenho informações pessoais suficientes para descrever sua personalidade com responsabilidade. "
+            "Posso começar aprendendo suas preferências, objetivos, hábitos e como você costuma tomar decisões. "
+            "Não vou deduzir sua personalidade apenas pela localização ou por uma pergunta isolada.",
+            "personalidade_usuario",
+        )
+    return Reply(
+        "Com base somente no que você já me contou, estes são os traços e interesses que consigo observar:\n"
+        + "\n".join(f"• {fact}" for fact in facts[:10])
+        + "\n\nIsso ainda não é uma avaliação psicológica; são observações limitadas às informações que você compartilhou.",
+        "personalidade_usuario",
+    )
+
+
+def h_comparar(c):
+    left = strip_article(c.get("a").strip().rstrip("?"))
+    right = strip_article(c.get("b").strip().rstrip("?"))
+    if not left or not right:
+        return Reply("Quais são os dois conceitos que você quer comparar?", "comparar")
+
+    def get_definition(term):
+        known = brain.define(term)
+        if known:
+            return text.dedupe_text(known[0]), edge_links(known[1]), None
+        rejected = []
+        wiki = research.wikipedia(term, rejected)
+        ddg = research.duckduckgo(term)
+        web = [] if wiki else research.web(term)
+        result = study.study(term, {
+            "wikipedia": wiki, "duckduckgo": ddg, "web": web,
+            "rejected": rejected, "news": [], "rss": [],
+        })
+        if result.get("ok"):
+            return text.dedupe_text(result.get("definition", "")), result.get("links", []), result
+        return "", [], result
+
+    try:
+        left_def, left_links, left_result = get_definition(left)
+        right_def, right_links, right_result = get_definition(right)
+    except Exception:
+        left_def = right_def = ""
+        left_links = right_links = []
+        left_result = right_result = None
+
+    lines = [f"Comparação: {left} × {right}"]
+    lines.append(f"{left}: {left_def}" if left_def else f"{left}: ainda não encontrei uma definição confiável.")
+    lines.append(f"{right}: {right_def}" if right_def else f"{right}: ainda não encontrei uma definição confiável.")
+    pair = {text.norm(left), text.norm(right)}
+    if pair == {"inteligencia", "conhecimento"}:
+        lines.extend([
+            "Diferença principal:",
+            "Conhecimento é o conjunto de informações, fatos e habilidades que alguém adquiriu.",
+            "Inteligência é a capacidade de interpretar informações, estabelecer relações, aprender e usar o que se sabe para resolver problemas.",
+            "Em resumo: conhecimento é aquilo que se sabe; inteligência é uma capacidade usada para trabalhar com o que se sabe. Um não garante automaticamente o outro.",
+        ])
+    elif left_def and right_def:
+        lines.append("Diferença principal: compare o propósito, o funcionamento e o contexto descritos em cada definição. Não encontrei base suficiente para afirmar uma distinção mais específica sem extrapolar as fontes.")
+    links = left_links + right_links
+    unique, seen = [], set()
+    for item in links:
+        url = item.get("url", "")
+        if url and url not in seen:
+            unique.append(item)
+            seen.add(url)
+    if unique:
+        lines.append("Fontes")
+        lines.extend(f"• {item.get('label', domain(item['url']))}: {item['url']}" for item in unique[:6])
+    return Reply("\n".join(lines), "comparar", sources=unique)
+
+
+def h_onde_moro(c):
+    home = home_fact()
+    if home:
+        return Reply(f"Pelo que você me ensinou: {text.clip(home, 180).rstrip('.') }.", "onde_moro")
+    loc = context.get_location()
+    if loc.get("source") == "manual":
+        return Reply(
+            f"Você definiu {loc['name']} como sua cidade, mas isso não confirma necessariamente seu endereço residencial. "
+            "Se quiser, diga: 'aprenda que eu moro em [cidade]'.",
+            "onde_moro",
+        )
+    return Reply(
+        "Ainda não sei onde você mora. Sua localização atual por GPS ou IP não comprova sua residência. "
+        "Se quiser compartilhar, diga: 'aprenda que eu moro em [cidade]'.",
+        "onde_moro",
+    )
+
+
+def h_pergunta_aberta(c):
+    topic = strip_article((c.get("t") or c.get("u")).strip().rstrip("?"))
+    if not topic:
+        return Reply("Qual tema você quer entender?", "pesquisa_aberta")
+    definition = brain.define(topic)
+    researched = None
+    if not definition:
+        try:
+            rejected = []
+            wiki = research.wikipedia(topic, rejected)
+            ddg = research.duckduckgo(topic)
+            web = [] if wiki else research.web(topic)
+            researched = study.study(topic, {
+                "wikipedia": wiki, "duckduckgo": ddg, "web": web,
+                "rejected": rejected, "news": [], "rss": [],
+            })
+            if researched.get("ok") and researched.get("definition"):
+                definition = (researched["definition"], [])
+        except Exception:
+            researched = None
+    facts = brain.facts(topic, limit=8)
+    saved_summary = db.row("SELECT text FROM knowledge WHERE kind='resumo' AND term=? COLLATE NOCASE", (topic,))
+    news_items = research.rank_news(topic, research.news(topic, 6), 3)
+    lines = [f"O que é {topic}"]
+    if definition:
+        lines.append(text.dedupe_text(definition[0]))
+    else:
+        lines.append("Ainda não encontrei uma definição limpa nas fontes locais.")
+    lines.append("O que tenho no grafo")
+    graph_facts = text.dedupe_text(" ".join(brain.fact_sentence(f) for f in facts))
+    lines.append(graph_facts or "Ainda não há relações suficientes registradas no grafo.")
+    lines.append("Resumo/notícias recentes")
+    if saved_summary:
+        lines.append(text.dedupe_text(saved_summary["text"]))
+    if news_items:
+        lines.extend("• " + text.strip_outlets(n["title"], [n.get("source", "")]).rstrip(".") for n in news_items)
+    if not saved_summary and not news_items:
+        lines.append("Não encontrei resumo salvo nem notícias recentes disponíveis agora.")
+    links = list((researched or {}).get("links", []))
+    if definition and definition[1]:
+        links.extend(edge_links(definition[1]))
+    for n in news_items:
+        item = link(n.get("source") or domain(n.get("link")), n.get("link", ""), n.get("title", ""))
+        if item:
+            links.append(item)
+    lines.append("Links")
+    lines.append("\n".join(f"• {x['label']}: {x['url']}" for x in links) if links else "Nenhum link disponível no momento.")
+    return Reply("\n".join(lines), "pesquisa_aberta", sources=links)
 
 
 def h_estudar(c):
@@ -560,11 +800,53 @@ def h_definir(c):
     if key in CLIP_TERMS:
         term = clip_topic(term)
     d = brain.define(term)
+    studied = None
+    if not d:
+        try:
+            rejected = []
+            wiki = research.wikipedia(term, rejected)
+            ddg = research.duckduckgo(term)
+            web = [] if wiki else research.web(term)
+            studied = study.study(term, {
+                "wikipedia": wiki, "duckduckgo": ddg, "web": web,
+                "rejected": rejected, "news": [], "rss": [],
+            })
+        except Exception:
+            studied = {"ok": False}
+        if studied.get("ok") and studied.get("definition"):
+            d = (studied["definition"], [])
+
     if d:
-        return Reply(d[0], "definir", edge_ids=d[1], sources=edge_links(d[1]))
+        definition = text.dedupe_text(d[0])
+        if definition:
+            definition = definition[0].upper() + definition[1:]
+        summary = text.dedupe_text((studied or {}).get("summary", ""))
+        if not summary:
+            row = db.row("SELECT text FROM knowledge WHERE kind='resumo' AND term=? COLLATE NOCASE", (term,))
+            summary = text.dedupe_text(row["text"]) if row else ""
+        facts = brain.facts(term, limit=8, exclude_relations=("relaciona-se com",))
+        graph = text.dedupe_text(" ".join(brain.fact_sentence(f) for f in facts))
+        concepts = brain.concepts(term, 6)
+        lines = [definition]
+        if summary and text.norm(summary) != text.norm(definition):
+            base_parts = text.sentences(definition, min_len=20, max_len=400)
+            summary_parts = text.sentences(summary, min_len=20, max_len=400)
+            merged_parts = text.dedupe(base_parts + summary_parts)
+            extra = text.dedupe_text(" ".join(merged_parts[len(base_parts):]))
+            if extra:
+                lines.extend(["\nExplicação complementar", extra])
+        if graph and text.norm(graph) != text.norm(definition):
+            lines.extend(["\nO que tenho registrado", graph])
+        if concepts:
+            lines.append("\nConceitos relacionados: " + ", ".join(concepts[:6]) + ".")
+        sources = (studied or {}).get("links", []) + edge_links(d[1])
+        if sources:
+            lines.append("\nFontes")
+            lines.extend(f"• {item.get('label', domain(item.get('url', '')))}: {item.get('url')}" for item in sources[:5] if item.get("url"))
+        return Reply("\n".join(lines), "definir", edge_ids=d[1], sources=sources, data={"study": studied} if studied else None)
+
     return Reply(
-        f"Ainda não tenho uma definição de '{term}' na memória. "
-        f"Diga 'estude sobre {term}' ou 'aprenda que {term} é ...'.",
+        f"Ainda não tenho uma definição confiável de '{term}'. Posso pesquisar novamente ou você pode me ensinar: 'aprenda que {term} é ...'.",
         "definir_desconhecido",
     )
 
@@ -682,6 +964,16 @@ def fallback(msg):
     strong = bool(hits and hits[0]["score"] >= 0.6)
     if explicit or (wants_news(msg) and not strong):
         return news_reply(news_query(msg), "noticias")
+    # Perguntas em linguagem natural não devem virar frases aleatórias do grafo.
+    # Se nenhuma intenção foi reconhecida, peça esclarecimento em vez de fabricar contexto.
+    normalized = text.norm(msg)
+    question_starts = ("como ", "qual ", "quais ", "quem ", "onde ", "aonde ", "por que ", "porque ", "o que ", "oq ", "explique ", "descreva ", "qual a diferenca")
+    if normalized.endswith("?") or normalized.startswith(question_starts):
+        return Reply(
+            "Não consegui identificar exatamente o que você quer saber. Pode reformular ou dar um pouco mais de contexto? "
+            "Prefiro pedir esclarecimento a montar uma resposta com relações do grafo que talvez não tenham relação com sua pergunta.",
+            "esclarecimento",
+        )
     if hits:
         body = " ".join(brain.fact_sentence(h) for h in hits)
         ids = [h["id"] for h in hits]

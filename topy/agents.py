@@ -73,6 +73,21 @@ PERSONAS = [
     },
 ]
 
+# As imagens ficam em topy/static/ e são fornecidas pelo usuário.
+# A ordem dos arquivos acompanha a ordem oficial dos agentes.
+AGENT_AVATARS = {
+    "nexo": {"id": "nexo", "name": "Nexo", "color": "#7B84D6", "image": "agente1.jpeg"},
+    "duvida": {"id": "duvida", "name": "Dúvida", "color": "#5B657A", "image": "agente2.jpeg"},
+    "faisca": {"id": "faisca", "name": "Faísca", "color": "#F5A623", "image": "agente3.jpeg"},
+    "forja": {"id": "forja", "name": "Forja", "color": "#2EC27E", "image": "agente4.jpeg"},
+    "eco": {"id": "eco", "name": "Eco", "color": "#E86F9A", "image": "agente5.jpeg"},
+}
+
+
+def profiles():
+    """Retorna os metadados públicos usados pela interface dos agentes."""
+    return [dict(profile) for profile in AGENT_AVATARS.values()]
+
 _FORMATTER = string.Formatter()
 
 
@@ -183,7 +198,11 @@ def debate(topic, rounds=2, rng=None):
                 fill["headline"] = headlines.pop()
             line = t.format(**fill)
             line = line[0].upper() + line[1:]
-            turns.append({"agent": p["id"], "nome": p["nome"], "papel": p["papel"], "text": line})
+            profile = AGENT_AVATARS[p["id"]]
+            turns.append({
+                "agent": p["id"], "nome": p["nome"], "papel": p["papel"],
+                "avatar": profile["image"], "text": line,
+            })
 
     if used_edges:
         brain.adjust(used_edges, 0.2)

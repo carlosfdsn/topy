@@ -101,10 +101,12 @@ def study(topic, gathered=None):
         wiki = None
     if ddg and not (ddg.get("abstract") and research.relevant(topic, ddg.get("heading", ""), ddg["abstract"])):
         ddg = None
-    web = [
-        w for w in (data.get("web") or [])
-        if research.relevant(topic, w.get("title", ""), w.get("snippet", ""), head=10**6)
-    ][:4]
+    web = []
+    for w in (data.get("web") or []):
+        snippet = research.clean_snippet(w.get("snippet", ""))
+        if snippet and research.relevant(topic, w.get("title", ""), snippet, head=10**6):
+            web.append(dict(w, snippet=snippet))
+    web = web[:4]
     news = research.rank_news(topic, list(data.get("news") or []) + list(data.get("rss") or []), 10)
     pieces, sources = [], []
     if wiki:
@@ -168,7 +170,7 @@ def study(topic, gathered=None):
             db.save_knowledge("manchete", n["title"], text.norm(topic), n.get("source") or "rss")
 
     summary_sents = text.summarize(body or news_text, 3)
-    summary = " ".join(summary_sents)
+    summary = text.dedupe_text(" ".join(summary_sents))
     if summary:
         db.save_knowledge("resumo", topic, summary, ", ".join(sources))
 
@@ -204,7 +206,7 @@ def study(topic, gathered=None):
 def describe(result):
     if not result["ok"]:
         return f"Não consegui estudar '{result['topic']}': {result['error']}."
-    lead = result["summary"] or result["definition"]
+    lead = text.dedupe_text(result["summary"] or result["definition"])
     lines = [text.clip_sentences(lead, 520)] if lead else []
     if result["concepts"]:
         lines.append("Conceitos: " + ", ".join(result["concepts"][:6]) + ".")

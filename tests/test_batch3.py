@@ -229,7 +229,7 @@ def test_onde_estou_uses_detected_location_unless_saved_manually(env, monkeypatc
     monkeypatch.setattr(context, "reverse", lambda lat, lon: "Jaboatão dos Guararapes, Pernambuco")
     assert "Ainda não sei onde você está" in engine.handle("onde estou?")["text"]
     context.set_session_location(-8.11, -35.01)
-    r = engine.handle("aonde eu moro?")["text"]
+    r = engine.handle("onde estou?")["text"]
     assert r == "Pela sua localização atual, você está em Jaboatão dos Guararapes, Pernambuco (pelo GPS do navegador)."
     context.set_session_location(-8.11, -35.01, "Olinda, PE", "ip")
     assert "Olinda, PE (pelo seu IP (aproximado))" in engine.handle("onde estou")["text"]

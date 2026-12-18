@@ -161,6 +161,15 @@ OFFICIAL_HINTS = (
     "cloud.google.com", "oracle.com", "redhat.com", "stackoverflow.com",
 )
 LOW_QUALITY = ("pinterest", "quora", "facebook", "instagram", "tiktok", "twitter.com", "x.com", "reddit.com")
+SEO_NOISE = re.compile(r"\b(?:veja\s+(?:seus|os|as)|clique\s+aqui|confira|acesse|saiba\s+mais|leia\s+mais|conheça|descubra|inscreva-se|assine)\b", re.I)
+
+
+def clean_snippet(value):
+    """Rejeita chamadas de SEO e remove resíduos promocionais do texto indexado."""
+    value = _strip_html(value)
+    if not value or SEO_NOISE.search(value):
+        return ""
+    return value
 
 
 def source_score(topic, domain):
@@ -181,9 +190,11 @@ def rank_web(topic, items, limit=4):
     """Filtra snippets que não falam do tema e ordena por qualidade da fonte (máx. 2 por domínio)."""
     scored = []
     for pos, i in enumerate(items):
-        if not relevant(topic, i.get("title", ""), i.get("snippet", ""), head=10**6):
+        snippet = clean_snippet(i.get("snippet", ""))
+        if not snippet or not relevant(topic, i.get("title", ""), snippet, head=10**6):
             continue
-        scored.append((-source_score(topic, i.get("domain", "")), pos, i))
+        item = dict(i, snippet=snippet)
+        scored.append((-source_score(topic, i.get("domain", "")), pos, item))
     out, per = [], {}
     for _, _, i in sorted(scored, key=lambda t: (t[0], t[1])):
         if per.get(i["domain"], 0) >= 2:

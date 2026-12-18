@@ -144,6 +144,13 @@ def train(body: TrainIn):
     return {"text": agents.render(result), "debate": result, "sources": result.get("links", [])}
 
 
+@app.get("/api/graph")
+def graph():
+    nodes = db.rows("SELECT norm, name, created_at FROM nodes ORDER BY name COLLATE NOCASE")
+    edges = db.rows("SELECT id, subject, relation, object, weight, source, updated_at FROM edges ORDER BY id")
+    return {"nodes": nodes, "edges": edges, "stats": {"nodes": len(nodes), "edges": len(edges)}}
+
+
 @app.get("/api/knowledge")
 def knowledge(kind: str | None = None):
     return {"items": db.list_knowledge(kind), "stats": brain.stats()}
@@ -180,6 +187,11 @@ def location_set(body: LocationIn):
     else:
         raise HTTPException(400, "informe lat/lon, city ou auto")
     return {"location": context.get_location()}
+
+
+@app.get("/api/agents")
+def agent_profiles():
+    return {"items": agents.profiles()}
 
 
 @app.get("/api/debates")

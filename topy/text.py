@@ -110,7 +110,11 @@ def dedupe(sents, threshold=0.75):
     kept, sigs = [], []
     for s in sents:
         sig = set(keywords(s)) or {norm(s)}
-        if any(len(sig & o) / len(sig | o) >= threshold for o in sigs):
+        if any(
+            len(sig & o) / len(sig | o) >= threshold
+            or len(sig & o) / max(1, min(len(sig), len(o))) >= 0.8
+            for o in sigs
+        ):
             continue
         kept.append(s)
         sigs.append(sig)
@@ -121,6 +125,12 @@ def sentences(raw, min_len=25, max_len=400):
     raw = re.sub(r"\[\d+\]", "", raw or "")
     raw = re.sub(r"\s+", " ", raw).strip()
     return dedupe([p.strip() for p in _SENT.split(raw) if min_len <= len(p.strip()) <= max_len])
+
+
+def dedupe_text(raw, threshold=0.72):
+    """Deduplica frases completas, inclusive repetições vindas de fontes diferentes."""
+    parts = [p.strip() for p in _SENT.split(" ".join((raw or "").split())) if p.strip()]
+    return " ".join(dedupe(parts, threshold=threshold))
 
 
 def clip_sentences(raw, n, strict=False):
