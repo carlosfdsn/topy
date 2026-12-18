@@ -109,6 +109,160 @@ CREATE TABLE IF NOT EXISTS notifications (
     created_at TEXT,
     delivered INTEGER DEFAULT 0
 );
+-- Memória associativa: experiências com origem e confiabilidade (Beta: sucessos/falhas)
+CREATE TABLE IF NOT EXISTS experiences (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    content TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    reliability REAL NOT NULL DEFAULT 0.5,
+    outcome TEXT,
+    successes INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    signature TEXT,
+    data TEXT,
+    uses INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_exp_topic ON experiences(topic);
+CREATE INDEX IF NOT EXISTS idx_exp_sig ON experiences(signature);
+CREATE TABLE IF NOT EXISTS experience_links (
+    experience_id INTEGER NOT NULL,
+    concept TEXT NOT NULL,
+    weight REAL NOT NULL DEFAULT 1,
+    PRIMARY KEY(experience_id, concept)
+);
+CREATE INDEX IF NOT EXISTS idx_explink_concept ON experience_links(concept);
+CREATE TABLE IF NOT EXISTS contradictions (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    a_ref TEXT NOT NULL,
+    b_ref TEXT NOT NULL,
+    a_text TEXT NOT NULL,
+    b_text TEXT NOT NULL,
+    score REAL NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'aberta',
+    resolution TEXT,
+    detected_at TEXT NOT NULL,
+    resolved_at TEXT,
+    UNIQUE(kind, a_ref, b_ref)
+);
+-- Motor de raciocínio
+CREATE TABLE IF NOT EXISTS reasoning_sessions (
+    id INTEGER PRIMARY KEY,
+    problem TEXT NOT NULL,
+    kind TEXT,
+    analysis TEXT,
+    steps TEXT,
+    hypotheses TEXT,
+    turns TEXT,
+    conclusion TEXT,
+    confidence REAL,
+    created_at TEXT NOT NULL
+);
+-- Laboratório de experimentação
+CREATE TABLE IF NOT EXISTS experiments (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    spec TEXT,
+    code TEXT NOT NULL,
+    tests TEXT,
+    status TEXT NOT NULL,
+    passed INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    attempts TEXT,
+    final_code TEXT,
+    error TEXT,
+    duration_ms INTEGER,
+    signature TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_experiments_sig ON experiments(signature);
+CREATE TABLE IF NOT EXISTS lab_strategies (
+    error_type TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    successes INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(error_type, strategy)
+);
+-- Ciclo cognitivo e histórico de operações
+CREATE TABLE IF NOT EXISTS cycles (
+    id INTEGER PRIMARY KEY,
+    problem TEXT NOT NULL,
+    phases TEXT,
+    conclusion TEXT,
+    confidence REAL,
+    learned TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cognitive_ops (
+    id INTEGER PRIMARY KEY,
+    module TEXT NOT NULL,
+    action TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ok',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    ref_id INTEGER,
+    data TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ops_module ON cognitive_ops(module);
+-- Conselho de agentes: memória individual, estatísticas e histórico de decisões
+CREATE TABLE IF NOT EXISTS agent_memory (
+    id INTEGER PRIMARY KEY,
+    agent TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    content TEXT NOT NULL,
+    stance TEXT,
+    outcome TEXT,
+    decision_id INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_memory ON agent_memory(agent, kind);
+CREATE TABLE IF NOT EXISTS agent_stats (
+    agent TEXT PRIMARY KEY,
+    debates INTEGER NOT NULL DEFAULT 0,
+    hits INTEGER NOT NULL DEFAULT 0,
+    misses INTEGER NOT NULL DEFAULT 0,
+    questions INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS council_decisions (
+    id INTEGER PRIMARY KEY,
+    problem TEXT NOT NULL,
+    sig TEXT NOT NULL,
+    kind TEXT,
+    decision TEXT NOT NULL,
+    justification TEXT,
+    confidence REAL,
+    quality REAL,
+    quality_detail TEXT,
+    votes TEXT,
+    dissent TEXT,
+    goals TEXT,
+    transcript TEXT,
+    rounds INTEGER,
+    stop_reason TEXT,
+    second_of INTEGER,
+    meta TEXT,
+    feedback INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_council_sig ON council_decisions(sig);
+-- Sala de Conversa: cada conversa guarda a sequência de eventos (fases, pesquisas e falas) para reexibir
+CREATE TABLE IF NOT EXISTS roundtable (
+    id INTEGER PRIMARY KEY,
+    topic TEXT NOT NULL,
+    context TEXT NOT NULL DEFAULT '',
+    events TEXT NOT NULL DEFAULT '[]',
+    complete INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 """
 
 _lock = threading.RLock()

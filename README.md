@@ -8,13 +8,17 @@ A interface funciona no navegador e oferece chat, histórico persistente, conhec
 
 - **Chat contextual:** classificação de intenções, contexto de conversa, respostas determinísticas e sugestões de comandos.
 - **Memória e conhecimento:** grafo de conceitos e relações armazenado em SQLite, fatos ensinados pelo usuário, conceitos pesquisados, flashcards e resumos.
+- **Grafo de conhecimento inteligente:** relaciona conceitos, identifica contradições, conecta assuntos e descobre relações entre os conhecimentos armazenados (`relacione <A> com <B>`, `qual a relação entre <A> e <B>`, `associações de <conceito>`, `contradicoes`).
 - **TF-IDF:** apoio à identificação de termos, relevância, recuperação e comparação de conteúdo.
 - **Cinco agentes:** Nexo, Dúvida, Faísca, Forja e Eco; podem debater temas usando o conhecimento disponível.
+- **Conselho de agentes:** os cinco agentes discutem problemas, apresentam perspectivas diferentes e chegam a uma conclusão fundamentada (`raciocine sobre <problema>`, `treine os agentes` e aba **Cognição**).
+- **Conversa entre agentes (aba Conversa):** os cinco agentes pesquisam em fontes diferentes, discutem ao vivo, se contestam e fecham com uma síntese fundamentada em fontes (veja a seção abaixo).
 - **Estudo:** pesquisa sob demanda, resumos, flashcards e agendamento de ciclos de estudo.
 - **Histórico:** conversas persistidas em banco local e opção de iniciar uma nova conversa sem apagar as anteriores.
 - **Rotina:** clima, localização, lembretes, notas e briefing.
 - **Desenvolvimento:** aliases de projetos, auditoria, compactação e operações Git com confirmação quando necessário.
 - **Sistema:** informações de CPU/RAM, portas locais, arquivos, organização de Downloads, geração de senhas e utilitários locais. Ações potencialmente destrutivas solicitam confirmação.
+- **Cognição:** memória associativa, motor de raciocínio com os cinco agentes e laboratório de experimentação isolado, integrados num ciclo contínuo, com indicadores e histórico de operações.
 - **Interface adaptável:** layout desktop e mobile, drawer para o histórico, abas, tema claro/escuro e respeito à preferência de movimento reduzido do sistema.
 
 ## Comandos
@@ -79,6 +83,49 @@ Digite `ajuda` no chat para ver a lista disponível na própria aplicação. Os 
 
 > **Segurança:** revise os caminhos e processos antes de confirmar operações. O Topy pede confirmação para ações destrutivas ou que alteram arquivos/processos. Execute o assistente com as permissões mínimas necessárias; não o exponha diretamente à internet.
 
+### Memória, Raciocínio & Laboratório (aba **Cognição**)
+
+| Comando | Descrição |
+|---|---|
+| `raciocine sobre <problema>` | Executa o ciclo completo: recuperar → raciocinar → experimentar → validar → aprender. Também: `resolva`, `analise`, `pense`, `investigue`. |
+| `recupere <assunto>` | Recupera fatos, experiências e resumos por significado e contexto da conversa. |
+| `associações de <conceito>` | Conceitos ligados por ativação espalhada no grafo. |
+| `relacione <A> com <B>` | Cria uma associação entre dois conhecimentos. |
+| `qual a relação entre <A> e <B>` | Mostra o caminho entre dois conceitos no grafo. |
+| `contradicoes` | Detecta e lista contradições (negação, valores numéricos, relações de valor único). |
+| `resolva contradicao <n> mantendo a\|b` | Mantém um lado (ou o mais confiável) e enfraquece o outro. |
+| `crie uma função que calcule o fatorial` | Gera código a partir de modelos verificados e testa no laboratório. |
+| `crie f(2)=4, f(3)=9` | Sintetiza o código a partir de exemplos de entrada/saída e valida. |
+| `experimente <código>` | Executa o código em sandbox; linhas `assert ...` no fim viram testes; erros são corrigidos automaticamente quando possível. |
+| `experimentos` · `indicadores` · `historico cognitivo` | Histórico do laboratório, indicadores e operações registradas. |
+
+**Como funciona (sem LLM):**
+
+- **Memória associativa** (`memory.py`): reaproveita o grafo de `brain.py`; cada fato tem confiabilidade calculada pela origem e pelas confirmações; experiências guardam origem, resultado e confiabilidade bayesiana (sucessos/falhas). A recuperação combina TF-IDF de palavras, n-gramas de caracteres (formas próximas, como "programar"/"programação"), ativação espalhada no grafo e os conceitos recentes da conversa.
+- **Motor de raciocínio** (`reasoning.py`): analisa o tipo de problema (definição, comparação, decisão, verificação, causal, procedimento, código), divide em etapas e formula hipóteses. Os agentes trabalham num quadro-negro compartilhado: **TBlue** (Nexo) junta evidências, **TYellow** (Faísca) busca associações e alternativas, **TGray** (Dúvida) aponta contradições e fontes fracas, **TGreen** (Forja) testa no laboratório e **TPink** (Eco) compara por critérios ponderados e conclui, informando a confiança e os fundamentos.
+- **Laboratório** (`lab.py`, `sandbox.py`, `synth.py`): cria código (modelos verificados, síntese por exemplos ou código reaproveitado da memória), executa em processo isolado, roda os testes, diagnostica e corrige erros (sintaxe, nomes, tipos e mutações guiadas pelos testes) e registra os resultados. As estratégias de correção que deram certo passam a ser tentadas primeiro.
+- **Ciclo** (`cognition.py`): conecta os três módulos e transforma conclusões em experiências, reforçando as relações que sustentaram conclusões confiáveis.
+- **Isolamento do código executado:** análise estática (só módulos da biblioteca padrão de uma lista permitida; nada de `eval`/`exec`/`open`/atributos internos), processo separado `python -I -S -B` em pasta temporária descartável, *audit hook* bloqueando rede, subprocessos, `ctypes` e acesso a arquivos fora da pasta, limite de tempo total e por teste, saída truncada e, no Linux/macOS, `setrlimit` (CPU/memória/arquivo); no Windows, Job Object com limite de memória e de processos.
+
+### Conversa entre agentes (aba **Conversa**)
+
+Digite um tema (ex.: `energia solar`) e acompanhe os cinco agentes conversando **ao vivo**, sem resposta instantânea: cada fala aparece depois de um indicador de "pesquisando…" e "digitando…", com tempo proporcional ao tamanho do texto.
+
+| Etapa | O que acontece |
+|---|---|
+| **Rodada 1 · Pesquisa** | Cada agente consulta fontes diferentes, em paralelo: **Nexo** (Wikipedia, DuckDuckGo e grafo local), **Dúvida** (críticas, limitações e polêmicas), **Faísca** (conceitos relacionados e notícias), **Forja** (guias e usos práticos) e **Eco** (panorama e manchetes). |
+| **Rodada 2 · Discussão** | A Dúvida confere se cada afirmação tem uma segunda fonte independente e contesta a que não tem; quem foi contestado faz uma **nova busca dirigida** e responde com o que achou (ou admite que não achou, e a afirmação vira hipótese); o Nexo pesa a crítica com dados. |
+| **Rodada 3 · Aplicação** | Forja pergunta se dá para aplicar, Faísca liga o tema a conceitos vizinhos, Forja propõe um experimento pequeno e a Dúvida registra a ressalva final. |
+| **Fechamento** | Eco sintetiza: o consenso (pontos confirmados por 2+ fontes independentes), o que ficou em aberto e a confiança geral. O que foi lido entra no grafo (aba **Conhecimento**). |
+
+- **Ritmo:** Lento, Normal ou Rápido (a conversa completa leva cerca de 1 min 40 s, 1 min e 20 s, respectivamente, mais o tempo das buscas).
+- **Profundidade:** só pesquisa, com debate ou completa.
+- **Acompanhamento:** depois da síntese, a caixa de texto passa a aceitar perguntas sobre o mesmo assunto (`＋ Novo tema` volta ao modo normal).
+- **Histórico:** as conversas ficam salvas (inclusive as interrompidas pelo botão **Parar**) e podem ser reabertas pelos chips "Anteriores".
+- **Sem LLM:** afirmações, fontes e links vêm das buscas; só a redação das falas varia, por personalidade. As afirmações são comparadas por sobreposição de termos, e é assim que se decide o que foi corroborado, o que é hipótese e o que diverge.
+- **API:** `POST /api/roundtable/stream` (NDJSON: `start`, `phase`, `status`, `typing`, `message`, `end`, `error`), `GET /api/roundtable/history` e `GET /api/roundtable/{id}`.
+- **Rede:** a aba usa os mesmos serviços de pesquisa de `estude sobre` (Wikipedia, DuckDuckGo e Google Notícias).
+
 ## Estrutura do projeto
 
 ```text
@@ -99,6 +146,14 @@ topy/
 │   ├── research.py          # Pesquisa e recuperação de fontes
 │   ├── study.py             # Rotinas de estudo e debates
 │   ├── agents.py            # Perfis e lógica dos cinco agentes
+│   ├── roundtable.py        # Aba Conversa: pesquisa multi-fonte, debate ao vivo e síntese dos agentes
+│   ├── memory.py            # Memória associativa (confiabilidade, recuperação, contradições)
+│   ├── reasoning.py         # Motor de raciocínio (quadro-negro com TBlue/TYellow/TGray/TGreen/TPink)
+│   ├── lab.py               # Laboratório: criação, testes, correção e aprendizado
+│   ├── sandbox.py           # Execução isolada de código
+│   ├── synth.py             # Síntese de programas por exemplos
+│   ├── cognition.py         # Ciclo recuperar → raciocinar → experimentar → validar → aprender
+│   ├── oplog.py             # Histórico e indicadores das operações cognitivas
 │   ├── replies.py            # Ajuda e catálogo de comandos
 │   ├── system_tools.py       # Ferramentas locais do sistema
 │   ├── actions.py            # Ações e operações com confirmação

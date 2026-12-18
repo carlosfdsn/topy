@@ -76,13 +76,21 @@ PERSONAS = [
 
 # As imagens ficam em topy/static/ e são fornecidas pelo usuário.
 # A ordem dos arquivos acompanha a ordem oficial dos agentes.
+# `codename` e `funcao` identificam o papel de cada agente no Motor de Raciocínio
+# (TBlue, TGray, TYellow, TGreen e TPink, pela cor de cada um).
 AGENT_AVATARS = {
-    "nexo": {"id": "nexo", "name": "Nexo", "color": "#7B84D6", "image": "agente1.jpeg"},
-    "duvida": {"id": "duvida", "name": "Dúvida", "color": "#5B657A", "image": "agente2.jpeg"},
-    "faisca": {"id": "faisca", "name": "Faísca", "color": "#F5A623", "image": "agente3.jpeg"},
-    "forja": {"id": "forja", "name": "Forja", "color": "#2EC27E", "image": "agente4.jpeg"},
-    "eco": {"id": "eco", "name": "Eco", "color": "#E86F9A", "image": "agente5.jpeg"},
+    "nexo": {"id": "nexo", "name": "Nexo", "color": "#7B84D6", "image": "agente1.jpeg",
+             "codename": "TBlue", "funcao": "evidências e dados"},
+    "duvida": {"id": "duvida", "name": "Dúvida", "color": "#5B657A", "image": "agente2.jpeg",
+               "codename": "TGray", "funcao": "crítica, riscos e contradições"},
+    "faisca": {"id": "faisca", "name": "Faísca", "color": "#F5A623", "image": "agente3.jpeg",
+               "codename": "TYellow", "funcao": "associações e alternativas"},
+    "forja": {"id": "forja", "name": "Forja", "color": "#2EC27E", "image": "agente4.jpeg",
+              "codename": "TGreen", "funcao": "experimentos e testes práticos"},
+    "eco": {"id": "eco", "name": "Eco", "color": "#E86F9A", "image": "agente5.jpeg",
+            "codename": "TPink", "funcao": "síntese e conclusão"},
 }
+CODENAMES = {v["codename"].lower(): k for k, v in AGENT_AVATARS.items()}
 
 
 def profiles():

@@ -11,7 +11,9 @@ if(t!=="light"&&t!=="dark")t=matchMedia("(prefers-color-scheme: light)").matches
 document.documentElement.dataset.theme=t;
 var m=document.querySelector('meta[name=theme-color]');if(m)m.content=t==="light"?"#f5f6fa":"#0b0c0f";})();
 </script>
+<script src="https://unpkg.com/force-graph"></script>
 <title>Topy</title>
+
 <link rel="icon" type="image/png" href="/static/logo.png">
 <link rel="apple-touch-icon" href="/static/logo.png">
 <style>
@@ -193,6 +195,21 @@ h3{margin:14px 0 6px;font-size:13px;color:var(--mute);font-weight:600;text-trans
 .agent-profile{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 4px;border:1px solid var(--line);border-radius:14px;background:var(--panel);font-size:12px;font-weight:650;text-align:center}
 .agent-profile .agent-avatar{width:48px;height:48px;margin:0;box-shadow:0 0 0 2px var(--agent-color,var(--acc2))}
 .agent-turn{display:flex;align-items:flex-start;gap:8px;margin:10px 0}.agent-avatar{width:34px;height:34px;padding:0;box-shadow:none;flex:none;object-fit:cover;border-radius:50%}.agent-turn .who{font-weight:700}
+.cog-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:4px}
+.cog-stat{background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);border-radius:16px;padding:10px 12px}
+.cog-stat b{display:block;font-size:20px;letter-spacing:-.02em}
+.cog-stat span{color:var(--mute);font-size:11.5px}
+.code-in{width:100%;box-sizing:border-box;margin:6px 0;background:var(--panel);color:var(--text);border:0;box-shadow:inset 0 0 0 1px var(--line);border-radius:14px;padding:10px 12px;font:12.5px/1.45 var(--mono);resize:vertical;outline:none}
+.code-in:focus{box-shadow:inset 0 0 0 1px var(--acc2)}
+.cog-note{color:var(--mute);font-size:12px;align-self:center}
+.cog-pre{white-space:pre-wrap;font:12px/1.45 var(--mono);background:var(--code,var(--panel2));border-radius:10px;padding:8px 10px;margin:6px 0;overflow-x:auto}
+.cog-phases{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.cog-phase{font-size:12px;padding:3px 10px;border-radius:999px;background:var(--acc2-soft);color:var(--acc-ink)}
+.cog-bar{height:6px;border-radius:99px;background:var(--panel2);overflow:hidden;margin:6px 0}
+.cog-bar i{display:block;height:100%;background:var(--acc2)}
+.cog-meta{color:var(--mute);font-size:12px}
+.cog-ok{color:#2EC27E}.cog-bad{color:var(--bad-ink)}
+.cog-actions{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
 @media(max-width:420px){.agent-roster{gap:5px}.agent-profile{font-size:11px;padding:8px 2px}.agent-profile .agent-avatar{width:40px;height:40px}}
 
 /* ---------- Topy UI refresh: native iOS / One UI language ---------- */
@@ -276,9 +293,107 @@ input[type=text]{min-height:48px;padding:12px 19px;border-radius:22px;background
   .btn.round{width:44px;height:44px;min-height:44px}
   #clip{font-size:0}
   #clip:before{content:"＋";font-size:22px}
+  #attach{font-size:0}
+  #attach:before{content:"📎";font-size:20px}
+  #slashmenu{bottom:70px}
 }
 @media(prefers-reduced-motion:reduce){.m{will-change:auto;animation:none!important}#sidebar,#drawer-overlay{transition:none!important}}
 
+
+/* ---------- /generate-graph: anexo, menu de comandos e cartão do arquivo ---------- */
+#chat{position:relative}
+#chat.drop:after{content:"Solte o arquivo para gerar o grafo";position:absolute;inset:6px;display:flex;align-items:center;justify-content:center;border:2px dashed var(--acc2);border-radius:20px;background:var(--acc2-soft);color:var(--acc-ink);font-weight:600;z-index:20;pointer-events:none}
+#slashmenu{position:absolute;left:0;right:0;bottom:78px;z-index:12;max-width:440px;display:flex;flex-direction:column;gap:2px;padding:6px;border-radius:16px;background:var(--panel);box-shadow:0 10px 30px rgba(0,0,0,.18),inset 0 0 0 1px var(--line)}
+#slashmenu[hidden]{display:none}
+.slashitem{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:left;padding:8px 11px;border:0;border-radius:11px;background:transparent;color:var(--text);cursor:pointer;font:inherit}
+.slashitem:hover,.slashitem:focus-visible{background:var(--acc2-soft)}
+.slashitem b{color:var(--acc-ink)}
+.slashitem small{color:var(--mute)}
+.gfile{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px;padding:10px 13px;border-radius:14px;background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line)}
+.gfile .gi{font-size:22px}
+.gfile .gt{flex:1;min-width:140px;font-weight:600}
+.gfile .gt small{display:block;color:var(--mute);font-weight:400}
+.gfile a{padding:5px 14px;border-radius:999px;text-decoration:none;font-weight:600;border:1px solid var(--acc2);color:var(--acc-ink)}
+.gfile a.fill{background:var(--acc2);color:var(--on-acc)}
+.gfile a:hover{filter:brightness(1.08)}
+
+/* ---------- aba Conversa: sala dos agentes ---------- */
+.room-top{display:flex;flex-direction:column;gap:2px;padding:2px 0 2px}
+.room-roster{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.rr{display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 4px;border-radius:14px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line);font-size:12px;font-weight:650;text-align:center;transition:box-shadow .25s,transform .25s var(--ease)}
+.rr .agent-avatar{width:42px;height:42px;align-self:center;margin:0;box-shadow:0 0 0 2px var(--agent-color)}
+.rr small{min-height:14px;font-size:11px;font-weight:500;color:var(--mute)}
+.rr.on{transform:translateY(-2px);box-shadow:inset 0 0 0 1.5px var(--agent-color),0 0 0 4px color-mix(in srgb,var(--agent-color) 22%,transparent)}
+.room-lbl{color:var(--mute);font-size:12px;padding:0 2px}
+.rm{display:flex;gap:10px;margin:0 0 12px;animation:message-in .34s var(--ease) both}
+.rm .agent-avatar{width:36px;height:36px;margin-top:2px;box-shadow:0 0 0 2px var(--agent-color)}
+.rm .col{max-width:min(88%,720px)}
+.rm-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 6px 3px;font-size:12px;color:var(--mute)}
+.rm-head b{color:var(--text);font-size:13px}
+.rm-tag{padding:1px 9px;border-radius:999px;background:color-mix(in srgb,var(--agent-color) 20%,transparent);color:var(--text);font-size:11px}
+.rm .bubble{background:var(--bot);border-left:3px solid var(--agent-color);border-radius:8px 22px 22px 22px}
+.rm-status{display:flex;align-items:center;gap:9px;margin:0 0 12px 46px;color:var(--mute);font-size:12.5px;animation:message-in .3s var(--ease) both}
+.rm-status .orb{background:var(--agent-color)}
+.rm-phase{display:flex;align-items:center;gap:10px;margin:18px 0 12px;color:var(--mute);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.rm-phase:before,.rm-phase:after{content:"";flex:1;height:1px;background:var(--line)}
+.dots{display:inline-flex;gap:4px;align-items:center;height:18px;padding:0 2px}
+.dots i{width:6px;height:6px;border-radius:50%;background:var(--agent-color);animation:dot 1.1s infinite ease-in-out}
+.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}
+@keyframes dot{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+.room-sum li{margin:3px 0;color:var(--text)}
+.room-sum ul{margin:4px 0;padding-left:18px}
+@media(max-width:520px){.rr small{display:none}.rr .agent-avatar{width:34px;height:34px}.rr{font-size:11px;padding:6px 2px}.rm .agent-avatar{width:30px;height:30px}.rm{gap:7px}.rm .col{max-width:92%}}
+
+
+/* grafo de conhecimento */
+.graph-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 0 12px}
+.graph-toolbar input{min-width:180px;max-width:340px}
+.graph-meta{color:var(--mute);font-size:12px;margin-left:auto}
+.graph-stage{height:min(68vh,720px);min-height:420px;position:relative;overflow:hidden;border:1px solid var(--line);border-radius:18px;background:radial-gradient(circle at 50% 45%,var(--panel2),var(--bg) 75%)}
+.graph-stage svg{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+.graph-stage svg:active{cursor:grabbing}
+.graph-edge{stroke:var(--acc2);stroke-opacity:.3;stroke-width:1.5}
+.graph-edge-label{fill:var(--mute);font:10px var(--font);pointer-events:none}
+.graph-node{cursor:pointer;outline:none}
+.graph-node circle{fill:var(--panel2);stroke:var(--acc-ink);stroke-width:1.8;transition:fill .16s,stroke-width .16s}
+.graph-node text{fill:var(--text);font:12px var(--font);paint-order:stroke;stroke:var(--bg);stroke-width:3px;stroke-linejoin:round;pointer-events:none}
+.graph-node:hover circle,.graph-node.selected circle{fill:var(--acc2);stroke:var(--text);stroke-width:3}
+.graph-node.selected text{font-weight:700}
+.graph-empty{display:grid;place-items:center;height:100%;padding:24px;text-align:center;color:var(--mute)}
+.graph-detail{margin-top:10px}
+.graph-stage .graph-hint{position:absolute;left:12px;bottom:10px;color:var(--mute);font-size:11px;pointer-events:none}
+.graph-edge{stroke:var(--acc2);stroke-opacity:.28;stroke-width:1.6;transition:stroke-opacity .15s,stroke-width .15s,stroke .15s}
+.graph-edge.hot{stroke:var(--acc);stroke-opacity:.9;stroke-width:2.5}
+.graph-edge.dim{stroke-opacity:.07}
+.graph-edge-label{fill:var(--mute);font:10px var(--font);pointer-events:none;transition:opacity .15s,fill .15s}
+.graph-edge-label.hot{fill:var(--text);font-weight:600;opacity:1}
+.graph-edge-label.dim{opacity:.12}
+.graph-node{cursor:grab;outline:none;transition:opacity .15s}
+.graph-node:active{cursor:grabbing}
+.graph-node.dim{opacity:.2}
+.graph-node.neighbor circle{stroke:var(--acc);stroke-width:2.4}
+.graph-node.match circle{stroke:#32d583;stroke-width:3}
+.graph-controls{display:flex;gap:6px;align-items:center}
+@media(max-width:600px){.graph-stage{min-height:360px;height:58vh}.graph-toolbar input{max-width:none;flex:1}}
+
+/* terminal local expandido com transições de entrada/saída */
+.m.bot:has(.terminal) .col{flex:1;max-width:none;width:calc(100% - 48px)}
+.terminal{width:min(100%,1000px);min-height:390px;background:#0c1017;border:1px solid rgba(123,132,214,.42);border-radius:17px;overflow:hidden;box-shadow:0 18px 54px rgba(0,0,0,.34);font-family:var(--mono);font-size:13px;transform-origin:top left;opacity:0;transform:translateY(18px) scale(.975);transition:opacity .24s ease,transform .28s cubic-bezier(.2,.8,.2,1),box-shadow .28s ease}
+.terminal.terminal-open{opacity:1;transform:translateY(0) scale(1)}
+.terminal.terminal-closing{opacity:0;transform:translateY(14px) scale(.97);box-shadow:0 4px 12px rgba(0,0,0,0)}
+.terminal-head{display:flex;align-items:center;justify-content:space-between;padding:13px 16px;background:linear-gradient(110deg,#202938,#171d28);color:#cbd5e1;border-bottom:1px solid #303744}
+.terminal-head strong{font:700 12px var(--font);letter-spacing:.08em}
+.terminal-close{border:0;border-radius:8px;padding:7px 11px;background:#343d4b;color:#e5e7eb;cursor:pointer;transition:background .15s,transform .15s}
+.terminal-close:hover{background:#a33e4b;transform:scale(1.04)}
+.terminal-out{height:min(52vh,510px);min-height:270px;overflow:auto;padding:16px;color:#d1d5db;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;scrollbar-width:thin;scrollbar-color:#465166 #0c1017}
+.terminal-line{display:flex;gap:10px;align-items:center;padding:14px 16px;border-top:1px solid #303744;background:#111722;color:#7ee0a3}
+.terminal-line span{flex:none;font-weight:700}
+.terminal-line input{min-width:0;flex:1;border:0;outline:0;background:transparent;color:#f8fafc;font:inherit}
+.terminal-line input:disabled{opacity:.55}
+.terminal-status{padding:8px 16px 12px;color:#94a3b8;font:11px var(--font);background:#111722;overflow-wrap:anywhere}
+@media(max-width:600px){.terminal{min-height:320px;border-radius:12px}.terminal-out{height:45vh;min-height:220px;padding:12px}.terminal-head{padding:10px 12px}.terminal-line{padding:12px}}
+#graphstage{height:min(70vh,740px);min-height:420px;position:relative;overflow:hidden;border:1px solid var(--line);border-radius:18px;background:radial-gradient(circle at 50% 45%,var(--panel2),var(--bg) 78%)}
+#graphstage canvas{display:block;outline:none}
 </style>
 </head>
 <body>
@@ -305,8 +420,11 @@ input[type=text]{min-height:48px;padding:12px 19px;border-radius:22px;background
       <span class="ind" id="ind"></span>
       <button data-tab="chat" class="on">Chat</button>
       <button data-tab="know">Conhecimento</button>
+      <button data-tab="graph">Grafo</button>
       <button data-tab="agents">Agentes</button>
+      <button data-tab="room">Conversa</button>
       <button data-tab="notes">Notas</button>
+      <button data-tab="cog">Cognição</button>
     </nav>
     <button class="iconbtn" id="themebtn" title="Alternar tema claro/escuro" aria-label="Alternar tema">
       <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/></svg>
@@ -317,7 +435,10 @@ input[type=text]{min-height:48px;padding:12px 19px;border-radius:22px;background
     <section class="tab on" id="chat">
       <div id="log"></div>
       <div class="chips" id="chips"></div>
+      <div id="slashmenu" role="listbox" aria-label="Comandos" hidden></div>
       <form id="form" autocomplete="off">
+        <button type="button" class="btn ghost round" id="attach" title="Enviar um documento para gerar um grafo (/generate-graph)" aria-label="Anexar documento">📎</button>
+        <input type="file" id="attachfile" accept=".txt,.md,.markdown,.rst,.csv,.tsv,.json,.log,.yaml,.yml,.ini,.xml,.html,.htm,.docx,.odt,.pdf,.py,.js,.ts,.java,.go,.rs,.c,.cpp,.h,.sql,.tex" hidden>
         <button type="button" class="btn ghost round" id="clip" title="Ler clipboard (Ctrl+C antes)" aria-label="Ler clipboard">📋</button>
         <input type="text" id="input" placeholder="Fale com o Topy…" autofocus>
         <button class="btn round" type="submit" aria-label="Enviar">
@@ -329,6 +450,16 @@ input[type=text]{min-height:48px;padding:12px 19px;border-radius:22px;background
       <div class="chips"><span id="kinds" class="chips" style="padding:0"></span><button class="btn ghost small danger" id="clean" title="Apaga gírias, números/anos e palavras genéricas do cérebro">Limpar ruído</button></div>
       <div class="scroll" id="kbody"></div>
     </section>
+    <section class="tab" id="graph">
+      <div class="graph-toolbar">
+        <input type="text" id="graphsearch" placeholder="Buscar conceito no grafo…" autocomplete="off">
+        <button class="btn ghost small" id="graphfit" type="button">Centralizar</button>
+        <button class="btn ghost small" id="graphreload" type="button">Atualizar</button>
+        <span class="graph-meta" id="graphstats">Carregando…</span>
+      </div>
+      <div class="graph-stage" id="graphstage"><div class="graph-empty">Carregando grafo de conhecimento…</div></div>
+      <div class="graph-detail" id="graphdetail"></div>
+    </section>
     <section class="tab" id="agents">
       <div class="row">
         <input type="text" id="topic" placeholder="Tema do debate (vazio = automático)">
@@ -336,8 +467,51 @@ input[type=text]{min-height:48px;padding:12px 19px;border-radius:22px;background
       </div>
       <div class="scroll" id="abody"></div>
     </section>
+    <section class="tab" id="room">
+      <div class="room-top">
+        <div class="room-roster" id="roomroster" aria-label="Agentes da conversa"></div>
+        <div class="chips" id="roomopts"></div>
+        <div class="chips" id="roomhist"></div>
+      </div>
+      <div class="scroll" id="roomlog" aria-live="polite"></div>
+      <form id="roomform" autocomplete="off">
+        <input type="text" id="roomtopic" maxlength="300" placeholder="Tema para os agentes debaterem…">
+        <button class="btn" id="roomgo" type="submit">Iniciar</button>
+        <button class="btn ghost" id="roomstop" type="button" hidden>Parar</button>
+      </form>
+    </section>
     <section class="tab" id="notes">
       <div class="scroll" id="nbody"></div>
+    </section>
+    <section class="tab" id="cog">
+      <div class="scroll" id="cbody">
+        <div class="cog-grid" id="cogind" aria-live="polite"></div>
+        <h3>Ciclo cognitivo · recuperar → raciocinar → experimentar → validar → aprender</h3>
+        <div class="row">
+          <input type="text" id="cogq" maxlength="2000" placeholder="Problema (ex.: devo usar python ou go para api)">
+          <button class="btn" id="cogrun">Raciocinar</button>
+        </div>
+        <div id="cogout"></div>
+        <h3>Memória associativa</h3>
+        <div class="row">
+          <input type="text" id="memq" maxlength="500" placeholder="Recuperar por contexto e significado…">
+          <button class="btn ghost" id="memrun">Recuperar</button>
+        </div>
+        <div id="memout"></div>
+        <div id="contra"></div>
+        <h3>Laboratório (execução isolada)</h3>
+        <div class="row">
+          <input type="text" id="labspec" maxlength="2000" placeholder="Crie código: ex. fatorial, ou f(2)=4, f(3)=9">
+          <button class="btn ghost" id="labcreate">Criar e testar</button>
+        </div>
+        <textarea id="labcode" class="code-in" rows="7" spellcheck="false" placeholder="def f(x):&#10;    return x * 2"></textarea>
+        <textarea id="labtests" class="code-in" rows="3" spellcheck="false" placeholder="assert f(2) == 4&#10;assert f(0) == 0"></textarea>
+        <div class="row"><button class="btn" id="labrun">Executar experimento</button><span class="cog-note">Sem rede, sem acesso a arquivos, com limite de tempo e memória.</span></div>
+        <div id="labout"></div>
+        <h3>Histórico de operações</h3>
+        <div class="chips" id="opfilter" style="padding:0 0 6px"></div>
+        <div id="ophist"></div>
+      </div>
     </section>
   </main>
 </div>
@@ -388,6 +562,7 @@ function renderAgentRoster(profiles) {
     item.style.setProperty("--agent-color", a.color);
     item.append(agentAvatar(a.id, "agent-avatar profile-avatar", a.image));
     item.append(el("span", "", a.name));
+    if (a.codename) { const sub = el("span", "cog-meta", a.codename); sub.title = a.funcao || ""; item.append(sub); }
     roster.append(item);
   });
   return roster;
@@ -430,8 +605,11 @@ document.querySelectorAll("#nav button").forEach((b) => b.onclick = () => {
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.id === b.dataset.tab));
   drawerOpen(false);
   if (b.dataset.tab === "know") loadKnow();
+  if (b.dataset.tab === "graph") loadGraph();
   if (b.dataset.tab === "agents") loadDebates();
+  if (b.dataset.tab === "room") loadRoom();
   if (b.dataset.tab === "notes") loadNotes();
+  if (b.dataset.tab === "cog") loadCog();
 });
 
 /* ---------- chat ---------- */
@@ -508,6 +686,15 @@ function sourcePills(list) {
   return box.childElementCount ? box : null;
 }
 
+function graphCard(g) {
+  const card = el("div", "gfile"), info = el("div", "gt", "Grafo interativo (.html)");
+  if (g.nodes != null) info.append(el("small", "", g.nodes + " conceitos · " + g.edges + " relações"));
+  const open = el("a", "", "Abrir"), dl = el("a", "fill", "Baixar");
+  open.href = g.url; open.target = "_blank"; open.rel = "noopener noreferrer";
+  dl.href = g.url + "?download=true"; dl.download = g.name || "grafo.html";
+  card.append(el("span", "gi", "🕸️"), info, open, dl);
+  return card;
+}
 function addMsg(text, me, extra, animate, time) {
   const row = el("div", "m " + (me ? "me" : "bot"));
   const col = el("div", "col");
@@ -519,9 +706,11 @@ function addMsg(text, me, extra, animate, time) {
   col.append(helpData ? helpCards(helpData) : bubble);
   const pills = !me && extra && sourcePills(extra.sources);
   if (pills) col.append(pills);
+  const gfile = !me && extra && extra.data && extra.data.graph_file;
+  if (gfile && String(gfile.url || "").startsWith("/api/graph/file/")) col.append(graphCard(gfile));
   if (!me && extra && extra.pending) {
     const box = el("div", "confirm");
-    const ok = el("button", "ok", "Confirmar"), no = el("button", "no", "Cancelar");
+    const ok = el("button", "ok", extra.pending.yes || "Confirmar"), no = el("button", "no", extra.pending.no || "Cancelar");
     const send = async (accept) => { box.remove(); const r = await api("/api/confirm", { token: extra.pending.token, accept }); addMsg(r.text, false, r, true); };
     ok.onclick = () => send(true); no.onclick = () => send(false);
     box.append(ok, no); bubble.append(box);
@@ -544,18 +733,141 @@ function addMsg(text, me, extra, animate, time) {
 function thinking(text) { // orbe pulsando enquanto o Topy busca/responde (aparece após ~120 ms)
   const row = el("div", "m bot think"), col = el("div", "col"), b = el("div", "bubble thinking");
   b.append(el("span", "orb"));
+  if (/^\s*\/(?:generate|gerar|grafo|graph)/i.test(text)) b.append(el("span", "", "Pesquisando e montando o grafo… pode levar um minuto"));
   if (/^(?:pesquis|busc|procur|noticia|manchete|estud|clima|tempo|briefing)/i.test(text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim())) b.append(el("span", "", "Buscando…"));
   col.append(b); row.append(avatar(), col); log.append(row); log.scrollTop = log.scrollHeight;
   return row;
 }
+let terminalPanel = null, terminalSocket = null, terminalBusy = false, terminalHistory = [], terminalHistoryIndex = 0, terminalCurrentLine = "";
+function openMiniTerminal(command = "") {
+  if (terminalPanel && terminalPanel.isConnected) {
+    terminalPanel.querySelector("input").focus();
+    if (command) {
+      const sendWhenReady = () => {
+        if (!terminalPanel || !terminalPanel.isConnected) return;
+        if (terminalSocket?.readyState === WebSocket.OPEN) runMiniCommand(command);
+        else if (terminalSocket?.readyState === WebSocket.CONNECTING) setTimeout(sendWhenReady, 40);
+      };
+      sendWhenReady();
+    }
+    return;
+  }
+  const row = el("div", "m bot"), col = el("div", "col"), panel = el("div", "terminal");
+  const head = el("div", "terminal-head"), label = el("strong", "", "TOPY · TERMINAL LOCAL");
+  const close = el("button", "terminal-close", ":q  Fechar"); close.type = "button";
+  const out = el("div", "terminal-out", "Conectando ao shell local…\n");
+  const status = el("div", "terminal-status", "Abrindo sessão de terminal…");
+  const line = el("form", "terminal-line"), prompt = el("span", "", "$"), input = el("input");
+  input.autocomplete = "off"; input.spellcheck = false; input.placeholder = "Digite um comando… (Ctrl+C interrompe, :q fecha)";
+  line.append(prompt, input); head.append(label, close); panel.append(head, out, status, line); col.append(panel); row.append(avatar(), col); log.append(row); log.scrollTop = log.scrollHeight;
+  terminalPanel = panel;
+  requestAnimationFrame(() => panel.classList.add("terminal-open"));
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  terminalSocket = new WebSocket(`${scheme}//${location.host}/api/terminal/ws`);
+  const append = (text) => { out.textContent += text; out.scrollTop = out.scrollHeight; };
+  const quit = () => {
+    if (!terminalPanel) return;
+    panel.classList.remove("terminal-open"); panel.classList.add("terminal-closing");
+    if (terminalSocket && terminalSocket.readyState === WebSocket.OPEN) terminalSocket.send(JSON.stringify({type:"close"}));
+    const socket = terminalSocket; terminalSocket = null; terminalPanel = null; terminalBusy = false;
+    setTimeout(() => { panel.remove(); if (socket && socket.readyState < WebSocket.CLOSING) socket.close(); }, 210);
+    addMsg("Terminal fechado. Voltamos à conversa.", false);
+  };
+  close.onclick = quit;
+  terminalSocket.onopen = () => { status.textContent = "Conectado · sessão local em tempo real"; input.focus(); };
+  terminalSocket.onmessage = (event) => {
+    let data; try { data = JSON.parse(event.data); } catch (_) { append(event.data); return; }
+    if (data.type === "ready") status.textContent = `${data.shell} · ${data.cwd}`;
+    else if (data.type === "output") append(data.text || "");
+    else if (data.type === "clear") out.textContent = "";
+    else if (data.type === "error") append(`\nErro: ${data.text}\n`);
+    else if (data.type === "exit") { terminalBusy = false; status.textContent = `${data.cwd} · código de saída: ${data.returncode}`; input.focus(); }
+  };
+  terminalSocket.onerror = () => { status.textContent = "Falha na conexão com o terminal."; append("\nNão foi possível conectar ao shell local. Verifique se o servidor está ativo.\n"); };
+  terminalSocket.onclose = () => { if (terminalPanel === panel) status.textContent = "Conexão encerrada."; };
+  const submit = () => { const value = input.value; input.value = ""; if (!value.trim()) return; if (value.trim() === ":q") { quit(); return; } runMiniCommand(value); };
+  line.onsubmit = (e) => { e.preventDefault(); submit(); };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowUp") { e.preventDefault(); if (terminalHistoryIndex === terminalHistory.length) terminalCurrentLine = input.value; if (terminalHistoryIndex > 0) input.value = terminalHistory[--terminalHistoryIndex]; }
+    else if (e.key === "ArrowDown") { e.preventDefault(); if (terminalHistoryIndex < terminalHistory.length - 1) input.value = terminalHistory[++terminalHistoryIndex]; else { terminalHistoryIndex = terminalHistory.length; input.value = terminalCurrentLine; } }
+    else if (e.ctrlKey && e.key.toLowerCase() === "c") { e.preventDefault(); if (terminalBusy && terminalSocket?.readyState === WebSocket.OPEN) { terminalSocket.send(JSON.stringify({type:"interrupt"})); append("^C\n"); } else { input.select(); document.execCommand("copy"); } }
+    else if (e.ctrlKey && e.key.toLowerCase() === "l") { e.preventDefault(); out.textContent = ""; }
+  });
+  input.focus();
+  if (command) { const waitForSocket = () => { if (terminalSocket?.readyState === WebSocket.OPEN) runMiniCommand(command); else if (terminalSocket?.readyState === WebSocket.CONNECTING) setTimeout(waitForSocket, 40); }; waitForSocket(); }
+}
+function runMiniCommand(command) {
+  if (!terminalPanel || !terminalSocket || terminalSocket.readyState !== WebSocket.OPEN) return;
+  const out = terminalPanel.querySelector(".terminal-out"), status = terminalPanel.querySelector(".terminal-status");
+  if (terminalBusy) {
+    // Enquanto um REPL ou programa interativo está aberto, Enter envia dados ao stdin.
+    terminalSocket.send(JSON.stringify({type:"stdin", text: command + "\n"}));
+    out.textContent += command + "\n"; out.scrollTop = out.scrollHeight;
+    return;
+  }
+  out.textContent += `\n$ ${command}\n`; out.scrollTop = out.scrollHeight;
+  terminalHistory.push(command); terminalHistoryIndex = terminalHistory.length; terminalCurrentLine = "";
+  terminalBusy = true; status.textContent = "Executando · saída em tempo real · Ctrl+C para interromper";
+  terminalSocket.send(JSON.stringify({type:"command", command}));
+}
 async function send(text) {
   if (!text.trim()) return;
+  if (text.trim() === "$" ) { openMiniTerminal(); return; }
+  if (text.trim().startsWith("$")) { openMiniTerminal(text.trim().slice(1).trim()); return; }
   addMsg(text, true);
   const wait = thinking(text);
   try { const r = await api("/api/chat", { message: text }); wait.remove(); addMsg(r.text, false, r, true); }
   catch (e) { wait.remove(); addMsg("Falha ao falar com o servidor: " + e.message, false); }
 }
-$("#form").onsubmit = (e) => { e.preventDefault(); const v = $("#input").value; $("#input").value = ""; send(v); };
+$("#form").onsubmit = (e) => { e.preventDefault(); const v = $("#input").value; $("#input").value = ""; hideSlash(); send(v); };
+
+/* ---------- /generate-graph: menu de comandos, anexo e arrastar-e-soltar ---------- */
+const SLASH = [{ cmd: "/generate-graph", desc: "gera um grafo de um assunto, texto ou documento" }];
+let slashList = [];
+function hideSlash() { $("#slashmenu").hidden = true; slashList = []; }
+function pickSlash(s) { const inp = $("#input"); inp.value = s.cmd + " "; hideSlash(); inp.focus(); }
+function updateSlash() {
+  const v = $("#input").value.toLowerCase(), box = $("#slashmenu");
+  slashList = /^\/[\w-]*$/.test(v) ? SLASH.filter((s) => s.cmd.startsWith(v)) : [];
+  if (!slashList.length) { box.hidden = true; return; }
+  box.replaceChildren();
+  slashList.forEach((s) => {
+    const row = el("button", "slashitem"); row.type = "button"; row.setAttribute("role", "option");
+    row.append(el("b", "", s.cmd), el("small", "", s.desc));
+    row.onmousedown = (e) => { e.preventDefault(); pickSlash(s); };
+    box.append(row);
+  });
+  box.hidden = false;
+}
+$("#input").addEventListener("input", updateSlash);
+$("#input").addEventListener("blur", () => setTimeout(hideSlash, 120));
+$("#input").addEventListener("keydown", (e) => {
+  if (!slashList.length) return;
+  if (e.key === "Escape") { hideSlash(); return; }
+  if (e.key === "Tab" || (e.key === "Enter" && $("#input").value.length < slashList[0].cmd.length)) { e.preventDefault(); pickSlash(slashList[0]); }
+});
+
+async function sendFile(file) {
+  if (!file) return;
+  if (file.size > 8 * 1024 * 1024) { addMsg("Esse arquivo passa de 8 MB.", false); return; }
+  const subject = $("#input").value.replace(/^\s*\/(?:generate-graph|gerar-grafo|grafo|graph)\s*/i, "").trim();
+  $("#input").value = ""; hideSlash();
+  addMsg("📎 " + file.name + (subject ? " — " + subject : ""), true);
+  const wait = thinking("/generate-graph");
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    const r = await api("/api/graph/generate", { name: file.name, content_b64: btoa(bin), subject });
+    wait.remove(); addMsg(r.text, false, r, true);
+  } catch (e) { wait.remove(); addMsg("Falha ao enviar o arquivo: " + e.message, false); }
+}
+$("#attach").onclick = () => $("#attachfile").click();
+$("#attachfile").onchange = (e) => { sendFile(e.target.files[0]); e.target.value = ""; };
+const chatSection = $("#chat");
+const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+["dragenter", "dragover"].forEach((t) => chatSection.addEventListener(t, (e) => { if (hasFiles(e)) { e.preventDefault(); chatSection.classList.add("drop"); } }));
+chatSection.addEventListener("dragleave", (e) => { if (!chatSection.contains(e.relatedTarget)) chatSection.classList.remove("drop"); });
+chatSection.addEventListener("drop", (e) => { if (!hasFiles(e)) return; e.preventDefault(); chatSection.classList.remove("drop"); sendFile(e.dataTransfer.files[0]); });
 
 ["clima", "briefing", "meus lembretes", "minhas notas", "treine os agentes", "ajuda"].forEach((c) => {
   const b = el("span", "chip", c); b.onclick = () => send(c); $("#chips").append(b);
@@ -645,6 +957,246 @@ $("#clean").onclick = async () => {
   } catch (e) { toast("Não consegui limpar: " + e.message); }
   finally { b.disabled = false; }
 };
+/* ---------- grafo de conhecimento (Canvas · estilo neurônios) ---------- */
+let graphInstance = null;
+let graphData = { nodes: [], edges: [] };
+let graphSelected = "";
+let graphHovered = "";
+let graphNeighbors = new Set();
+let graphLinkSet = new Set();
+
+function graphNorm(v) {
+  return String(v || "").trim().toLocaleLowerCase("pt-BR");
+}
+
+function graphColors() {
+  const light = document.documentElement.dataset.theme === "light";
+  return {
+    bg: light ? "#f5f6fa" : "#0b0c0f",
+    node: light ? "#4f5abb" : "#7B84D6",
+    nodeDim: light ? "rgba(79,90,187,0.16)" : "rgba(123,132,214,0.16)",
+    active: "#32d583",
+    text: light ? "#14161a" : "#f2f3f5",
+    textDim: light ? "rgba(20,22,26,0.2)" : "rgba(242,243,245,0.2)",
+    link: light ? "rgba(79,90,187,0.28)" : "rgba(123,132,214,0.28)",
+    linkHot: "#32d583",
+    linkDim: light ? "rgba(79,90,187,0.06)" : "rgba(123,132,214,0.05)"
+  };
+}
+
+function graphUpdateFocus(focusId) {
+  graphNeighbors.clear();
+  graphLinkSet.clear();
+  if (!focusId) return;
+  graphNeighbors.add(focusId);
+  (graphData.edges || []).forEach((e) => {
+    if (e.subject === focusId || e.object === focusId) {
+      graphNeighbors.add(e.subject);
+      graphNeighbors.add(e.object);
+      graphLinkSet.add(`${e.subject}__${e.object}`);
+      graphLinkSet.add(`${e.object}__${e.subject}`);
+    }
+  });
+}
+
+function graphShowDetail(id) {
+  const box = $("#graphdetail");
+  box.replaceChildren();
+  const n = (graphData.nodes || []).find((x) => x.norm === id);
+  if (!n) return;
+
+  const related = (graphData.edges || []).filter((e) => e.subject === id || e.object === id);
+  const card = el("div", "card");
+  card.append(
+    el("div", "t", "Conceito selecionado"),
+    el("div", "who", n.name),
+    el("div", "cog-meta", related.length + " relação(ões)")
+  );
+
+  related.forEach((e) => {
+    const otherId = e.subject === id ? e.object : e.subject;
+    const other = (graphData.nodes || []).find((x) => x.norm === otherId);
+    const row = el("div", "row");
+    row.style.cursor = "pointer";
+    row.append(
+      el("span", "who", other ? other.name : otherId),
+      el("span", "cog-meta", e.relation ? `— ${e.relation} —` : "— ligado a —")
+    );
+    row.onclick = () => {
+      graphSelected = otherId;
+      graphUpdateFocus(graphSelected);
+      graphShowDetail(otherId);
+      if (graphInstance) {
+        const nodeObj = graphInstance.graphData().nodes.find((x) => x.id === otherId);
+        if (nodeObj) graphInstance.centerAt(nodeObj.x, nodeObj.y, 450);
+      }
+    };
+    card.append(row);
+  });
+
+  box.append(card);
+}
+
+function graphRender() {
+  const stage = $("#graphstage");
+  stage.replaceChildren();
+
+  const rawNodes = graphData.nodes || [];
+  const rawEdges = (graphData.edges || []).filter((e) => e.subject !== e.object);
+
+  if (!rawNodes.length) {
+    stage.append(el("div", "graph-empty", "O grafo ainda está vazio. Peça ao Topy para estudar um assunto e registrar conhecimentos e relações."));
+    $("#graphdetail").replaceChildren();
+    $("#graphstats").textContent = "0 conceitos · 0 relações";
+    return;
+  }
+
+  // Fallback caso esteja offline e a CDN não tenha carregado
+  if (typeof ForceGraph === "undefined") {
+    stage.append(el("div", "graph-empty", "Biblioteca force-graph não carregou (verifique sua conexão ou salve force-graph.min.js em /static/)."));
+    return;
+  }
+
+  const deg = new Map(rawNodes.map((n) => [n.norm, 0]));
+  rawEdges.forEach((e) => {
+    if (deg.has(e.subject)) deg.set(e.subject, deg.get(e.subject) + 1);
+    if (deg.has(e.object)) deg.set(e.object, deg.get(e.object) + 1);
+  });
+
+  const nodes = rawNodes.map((n) => ({
+    id: n.norm,
+    name: n.name,
+    val: Math.min(18, 4 + (deg.get(n.norm) || 0) * 1.6)
+  }));
+
+  const nodeIds = new Set(nodes.map((n) => n.id));
+  const links = rawEdges
+    .filter((e) => nodeIds.has(e.subject) && nodeIds.has(e.object))
+    .map((e) => ({ source: e.subject, target: e.object, relation: e.relation || "" }));
+
+  const rect = stage.getBoundingClientRect();
+  graphInstance = ForceGraph()(stage)
+    .width(rect.width || 800)
+    .height(rect.height || 520)
+    .graphData({ nodes, links })
+    .backgroundColor("rgba(0,0,0,0)")
+    .cooldownTicks(90)      // estabiliza e PARA sozinho (não fica tremendo)
+    .d3VelocityDecay(0.45)  // movimento suave e pesado, sem "explodir"
+    .d3AlphaDecay(0.03)
+    .nodeRelSize(5)
+    .linkDirectionalParticles((link) => {
+      const s = link.source.id || link.source;
+      const t = link.target.id || link.target;
+      const focus = graphHovered || graphSelected;
+      return focus && (s === focus || t === focus) ? 2 : 0; // pulso tipo sinapse no foco
+    })
+    .linkDirectionalParticleSpeed(0.008)
+    .linkDirectionalParticleWidth(2.5)
+    .linkDirectionalParticleColor(() => graphColors().active)
+    .linkWidth((link) => {
+      const s = link.source.id || link.source;
+      const t = link.target.id || link.target;
+      return graphLinkSet.has(`${s}__${t}`) ? 2 : 1;
+    })
+    .linkColor((link) => {
+      const c = graphColors();
+      const s = link.source.id || link.source;
+      const t = link.target.id || link.target;
+      const q = graphNorm($("#graphsearch").value);
+      const focus = graphHovered || graphSelected;
+      if (focus) return graphLinkSet.has(`${s}__${t}`) ? c.linkHot : c.linkDim;
+      if (q) return c.linkDim;
+      return c.link;
+    })
+    .nodeCanvasObject((node, ctx, globalScale) => {
+      const c = graphColors();
+      const q = graphNorm($("#graphsearch").value);
+      const focus = graphHovered || graphSelected;
+      const isMatch = q && graphNorm(node.name).includes(q);
+      const isFocus = node.id === focus;
+      const isNbr = focus && graphNeighbors.has(node.id);
+
+      const dimmed = (focus && !isNbr) || (q && !isMatch);
+      const r = Math.max(4, Math.min(12, Math.sqrt(node.val) * 2.2));
+
+      // Halo suave nos nós ativos (efeito neurônio)
+      if (isFocus || isMatch) {
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r + 5, 0, 2 * Math.PI);
+        ctx.fillStyle = "rgba(50,213,131,0.22)";
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, r, 0, 2 * Math.PI);
+      ctx.fillStyle = isFocus || isMatch ? c.active : (dimmed ? c.nodeDim : c.node);
+      ctx.fill();
+
+      // Mostra o texto sempre que tiver zoom suficiente, foco ou busca
+      if (globalScale >= 0.85 || isFocus || isNbr || isMatch) {
+        const fontSize = Math.max(10, 12 / globalScale);
+        ctx.font = `${isFocus || isMatch ? "600 " : ""}${fontSize}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = dimmed ? c.textDim : c.text;
+        ctx.fillText(node.name, node.x, node.y + r + 3);
+      }
+    })
+    .onNodeHover((node) => {
+      graphHovered = node ? node.id : "";
+      stage.style.cursor = node ? "pointer" : "grab";
+      graphUpdateFocus(graphHovered || graphSelected);
+    })
+    .onNodeClick((node) => {
+      graphSelected = graphSelected === node.id ? "" : node.id;
+      graphUpdateFocus(graphSelected);
+      graphShowDetail(graphSelected);
+    })
+    .onBackgroundClick(() => {
+      graphSelected = "";
+      graphHovered = "";
+      graphUpdateFocus("");
+      $("#graphdetail").replaceChildren();
+    });
+
+  // Ajusta distância de repulsão para espalhar bem sem voar
+  graphInstance.d3Force("charge").strength(-180).distanceMax(420);
+  graphInstance.d3Force("link").distance(70);
+
+  stage.append(el("div", "graph-hint", "Arraste os nós · role para zoom · clique para destacar conexões (sinapses)"));
+  $("#graphstats").textContent = `${nodes.length} conceitos · ${links.length} relações`;
+  setTimeout(() => graphInstance && graphInstance.zoomToFit(450, 50), 350);
+}
+
+async function loadGraph() {
+  $("#graphstage").replaceChildren(el("div", "graph-empty", "Carregando grafo…"));
+  try {
+    const d = await api("/api/graph");
+    graphData = d;
+    graphSelected = "";
+    graphHovered = "";
+    graphUpdateFocus("");
+    graphRender();
+  } catch (e) {
+    $("#graphstage").replaceChildren(el("div", "graph-empty", "Não consegui carregar o grafo: " + e.message));
+  }
+}
+
+$("#graphreload").onclick = loadGraph;
+$("#graphfit").onclick = () => graphInstance && graphInstance.zoomToFit(450, 50);
+$("#graphsearch").oninput = () => {
+  const q = graphNorm($("#graphsearch").value);
+  if (!graphInstance) return;
+  if (q) {
+    const hit = graphInstance.graphData().nodes.find((n) => graphNorm(n.name).includes(q));
+    if (hit) graphInstance.centerAt(hit.x, hit.y, 400);
+  }
+};
+addEventListener("resize", () => {
+  if (!graphInstance) return;
+  const r = $("#graphstage").getBoundingClientRect();
+  if (r.width && r.height) graphInstance.width(r.width).height(r.height);
+});
 
 /* ---------- agentes ---------- */
 function renderDebate(d) {
@@ -665,6 +1217,286 @@ $("#train").onclick = async () => {
   try { const r = await api("/api/train", { topic: $("#topic").value }); const b = $("#abody"); b.prepend(renderDebate(r.debate)); }
   finally { $("#train").disabled = false; }
 };
+
+
+/* ---------- conversa: sala dos agentes (pesquisam, discutem e respondem uns aos outros, ao vivo) ---------- */
+const ROOM_PACE = [["Lento", 1.8], ["Normal", 1], ["Rápido", 0.35]];
+const ROOM_DEPTH = [["Só pesquisa", 1], ["Com debate", 2], ["Completa", 3]];
+const KIND_LABEL = { achado: "achado", contesta: "contesta", resposta: "responde", veredito: "veredito", complemento: "complementa", pergunta: "pergunta", plano: "plano", ressalva: "ressalva", sintese: "síntese", vazio: "sem achados" };
+const room = { pace: 1, rounds: 3, ctx: "", ctrl: null, agents: {}, live: null, ready: false };
+try { const s = JSON.parse(localStorage.getItem("topy.room") || "{}"); if (s.pace != null) room.pace = s.pace; if (s.rounds) room.rounds = s.rounds; } catch (_) {}
+const roomSave = () => { try { localStorage.setItem("topy.room", JSON.stringify({ pace: room.pace, rounds: room.rounds })); } catch (_) {} };
+const roomName = (id) => (room.agents[id] || {}).name || id;
+
+function roomOpts() {
+  const box = $("#roomopts"); box.replaceChildren();
+  const group = (label, list, key) => {
+    box.append(el("span", "room-lbl", label));
+    list.forEach(([name, val]) => {
+      const c = el("span", "chip" + (room[key] === val ? " on" : ""), name);
+      c.onclick = () => { if (room.ctrl) return; room[key] = val; roomSave(); roomOpts(); };
+      box.append(c);
+    });
+  };
+  group("Ritmo", ROOM_PACE, "pace");
+  group("Profundidade", ROOM_DEPTH, "rounds");
+  if (room.ctx) {
+    const n = el("span", "chip", "＋ Novo tema");
+    n.title = "Parar de acompanhar «" + room.ctx + "» e começar outro assunto";
+    n.onclick = () => { if (room.ctrl) return; room.ctx = ""; roomOpts(); roomPlaceholder(); };
+    box.append(n);
+  }
+}
+function roomPlaceholder() {
+  $("#roomtopic").placeholder = room.ctx ? "Pergunte algo sobre «" + room.ctx.slice(0, 40) + "»…" : "Tema para os agentes debaterem (ex.: energia solar)…";
+}
+function roomRoster(list) {
+  const box = $("#roomroster"); box.replaceChildren();
+  list.forEach((a) => {
+    room.agents[a.id] = a;
+    const n = el("div", "rr"); n.dataset.agent = a.id; n.style.setProperty("--agent-color", a.color);
+    n.append(agentAvatar(a.id, "agent-avatar", a.image), el("span", "", a.name), el("small", "", ""));
+    n.title = (a.codename || "") + (a.funcao ? " · " + a.funcao : "");
+    box.append(n);
+  });
+}
+function roomState(agent, label) {
+  document.querySelectorAll("#roomroster .rr").forEach((n) => {
+    const on = n.dataset.agent === agent;
+    n.classList.toggle("on", on); n.querySelector("small").textContent = on ? label : "";
+  });
+}
+const roomNear = () => { const l = $("#roomlog"); return l.scrollHeight - l.scrollTop - l.clientHeight < 160; };
+function roomAdd(node) {
+  const l = $("#roomlog"), stick = roomNear();
+  l.append(node); if (stick) l.scrollTop = l.scrollHeight;
+}
+function roomClearLive() { if (room.live) { room.live.remove(); room.live = null; } }
+function roomUser(txt) {
+  const row = el("div", "m me"), col = el("div", "col"); col.append(el("div", "bubble", txt)); row.append(col); return row;
+}
+function roomMsg(ev) {
+  const row = el("div", "rm"), col = el("div", "col"), head = el("div", "rm-head");
+  row.style.setProperty("--agent-color", ev.color || (room.agents[ev.agent] || {}).color || "#7B84D6");
+  head.append(el("b", "", ev.nome), el("span", "", (ev.codename || "") + " · " + (ev.papel || "")));
+  if (KIND_LABEL[ev.kind]) head.append(el("span", "rm-tag", KIND_LABEL[ev.kind] + (ev.reply_to ? " → " + roomName(ev.reply_to) : "")));
+  col.append(head, el("div", "bubble", ev.text));
+  const pills = sourcePills(ev.sources); if (pills) col.append(pills);
+  row.append(agentAvatar(ev.agent, "agent-avatar", ev.avatar), col);
+  return row;
+}
+function roomLive(ev, kind) { // linha provisória: "pesquisando…" ou "digitando…"
+  roomClearLive();
+  const color = (room.agents[ev.agent] || {}).color || "#7B84D6";
+  let row;
+  if (kind === "status") {
+    row = el("div", "rm-status"); row.append(el("span", "orb"), el("span", "", ev.text));
+  } else {
+    row = el("div", "rm"); const col = el("div", "col"), b = el("div", "bubble"), d = el("span", "dots");
+    d.append(el("i"), el("i"), el("i")); b.append(d); col.append(b);
+    row.append(agentAvatar(ev.agent, "agent-avatar"), col);
+  }
+  row.style.setProperty("--agent-color", color);
+  room.live = row; roomAdd(row);
+}
+function roomSummary(ev) {
+  const c = el("div", "card room-sum");
+  c.append(el("div", "t", "Síntese da conversa · confiança " + pct(ev.confidence)), confBar(ev.confidence));
+  const list = (title, items, fmt) => {
+    if (!items.length) return;
+    c.append(el("h3", "", title));
+    const ul = el("ul"); items.forEach((i) => ul.append(el("li", "", fmt(i)))); c.append(ul);
+  };
+  list("Consenso (2+ fontes independentes)", ev.consensus || [], (i) => i.text);
+  list("Em aberto", ev.open || [], (i) => i.charAt(0).toUpperCase() + i.slice(1));
+  if (!(ev.consensus || []).length && !(ev.open || []).length) c.append(el("div", "cog-meta", "Sem material suficiente para uma síntese."));
+  c.append(el("div", "cog-meta", (ev.n_sources || 0) + " fonte(s) · " + (ev.n_domains || 0) + " domínio(s)" + (ev.learned ? " · " + ev.learned + " fato(s) registrados no grafo (aba Conhecimento)" : "")));
+  const pills = sourcePills(ev.sources); if (pills) c.append(pills);
+  return c;
+}
+function roomHandle(ev, instant) {
+  switch (ev.type) {
+    case "start":
+      if (ev.agents && ev.agents.length && !room.ready) { roomRoster(ev.agents); room.ready = true; }
+      break;
+    case "phase": roomClearLive(); roomAdd(el("div", "rm-phase", ev.label)); break;
+    case "status": if (!instant) { roomLive(ev, "status"); roomState(ev.agent, "pesquisando…"); } break;
+    case "typing": if (!instant) { roomLive(ev, "typing"); roomState(ev.agent, "digitando…"); } break;
+    case "message": roomClearLive(); roomAdd(roomMsg(ev)); if (!instant) roomState(null); break;
+    case "end":
+      roomClearLive(); roomState(null); roomAdd(roomSummary(ev));
+      room.ctx = ev.context || ev.topic || room.ctx; roomOpts(); roomPlaceholder(); break;
+    case "error": roomClearLive(); roomState(null); roomAdd(el("div", "empty", "A conversa foi interrompida: " + ev.detail)); break;
+  }
+}
+function roomBusy(on) {
+  $("#roomgo").hidden = on; $("#roomstop").hidden = !on; $("#roomtopic").disabled = on;
+  document.querySelectorAll("#roomhist .chip").forEach((c) => c.style.pointerEvents = on ? "none" : "");
+}
+async function roomStart(topic) {
+  if (room.ctrl) return;
+  const log = $("#roomlog"), body = { topic, rounds: room.rounds, pace: room.pace, context_topic: room.ctx };
+  if (!room.ctx) log.replaceChildren();
+  roomAdd(roomUser(topic));
+  room.ctrl = new AbortController(); roomBusy(true);
+  try {
+    const r = await fetch("/api/roundtable/stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: room.ctrl.signal });
+    if (!r.ok) throw new Error((await r.text()).slice(0, 200));
+    if (!r.body || !r.body.getReader) { (await r.text()).split("\n").filter(Boolean).forEach((l) => roomHandle(JSON.parse(l), true)); }
+    else {
+      const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+      for (;;) {
+        const { done, value } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line) roomHandle(JSON.parse(line)); }
+      }
+    }
+  } catch (e) {
+    roomClearLive();
+    roomAdd(el("div", "empty", e.name === "AbortError" ? "Conversa interrompida. Ela fica salva no histórico." : "Não consegui conversar agora: " + e.message));
+  } finally { room.ctrl = null; roomClearLive(); roomState(null); roomBusy(false); loadRoomHist(); }
+}
+async function roomReplay(id) {
+  if (room.ctrl) return;
+  try {
+    const r = await api("/api/roundtable/" + id);
+    $("#roomlog").replaceChildren(roomUser(r.topic));
+    r.events.forEach((ev) => roomHandle(ev, true));
+    if (!r.complete) roomAdd(el("div", "empty", "Esta conversa foi interrompida antes do fim."));
+    room.ctx = r.context || r.topic; roomOpts(); roomPlaceholder();
+  } catch (e) { toast("Não consegui abrir a conversa: " + e.message); }
+}
+async function loadRoomHist() {
+  const box = $("#roomhist");
+  try {
+    const d = await api("/api/roundtable/history?limit=6"); box.replaceChildren();
+    if (!d.items.length) return;
+    box.append(el("span", "room-lbl", "Anteriores"));
+    d.items.forEach((i) => {
+      const c = el("span", "chip", (i.context ? i.context.slice(0, 14) + " › " : "") + (i.topic.length > 26 ? i.topic.slice(0, 25) + "…" : i.topic));
+      c.title = stamp(i.created_at) + " · " + i.messages + " falas" + (i.complete ? "" : " · interrompida");
+      c.onclick = () => roomReplay(i.id); box.append(c);
+    });
+  } catch (_) { box.replaceChildren(); }
+}
+async function loadRoom() {
+  roomOpts(); roomPlaceholder();
+  if (!room.ready) {
+    try { roomRoster((await api("/api/agents")).items); room.ready = true; } catch (_) {}
+  }
+  if (!$("#roomlog").childElementCount) {
+    $("#roomlog").append(el("div", "empty", "Escolha um tema: cada agente pesquisa numa fonte diferente (Wikipedia, críticas na web, conceitos relacionados, guias práticos e notícias), depois eles discutem, se contestam e chegam a uma síntese. Use “Ritmo” para controlar a velocidade."));
+  }
+  loadRoomHist();
+}
+$("#roomform").onsubmit = (e) => {
+  e.preventDefault();
+  const v = $("#roomtopic").value.trim(); if (v.length < 2) return;
+  $("#roomtopic").value = ""; roomStart(v);
+};
+$("#roomstop").onclick = () => { if (room.ctrl) room.ctrl.abort(); };
+
+/* ---------- cognição: memória associativa, raciocínio e laboratório ---------- */
+const pct = (v) => Math.round((v || 0) * 100) + "%";
+function stat(value, label) { const c = el("div", "cog-stat"); c.append(el("b", "", String(value)), el("span", "", label)); return c; }
+async function loadIndicators() {
+  const i = await api("/api/cognition/indicators"), g = $("#cogind"); g.replaceChildren();
+  g.append(
+    stat(i.memoria.conceitos + " / " + i.memoria.relacoes, "conceitos / relações"),
+    stat(i.memoria.experiencias, "experiências (confiab. " + pct(i.memoria.confiabilidade_media) + ")"),
+    stat(i.memoria.contradicoes_abertas, "contradições abertas"),
+    stat(i.raciocinio.sessoes, "raciocínios (conf. " + pct(i.raciocinio.confianca_media) + ")"),
+    stat(i.laboratorio.experimentos, "experimentos (" + pct(i.laboratorio.taxa_sucesso) + " validados)"),
+    stat(i.laboratorio.corrigidos, "corrigidos automaticamente"),
+    stat(i.laboratorio.estrategias_aprendidas, "estratégias de correção aprendidas"),
+    stat(i.ciclo.execucoes, "ciclos (conf. " + pct(i.ciclo.confianca_media) + ")"));
+}
+function confBar(v) { const b = el("div", "cog-bar"), f = el("i"); f.style.width = pct(v); b.append(f); return b; }
+function renderCycle(r) {
+  const c = el("div", "card");
+  c.append(el("div", "t", "Ciclo #" + r.id + " · " + r.type), el("div", "who", r.problem));
+  const ph = el("div", "cog-phases"); (r.phases || []).forEach((p, k) => ph.append(el("span", "cog-phase", (k + 1) + ". " + p.phase + " · " + p.ms + " ms"))); c.append(ph);
+  (r.phases || []).forEach((p) => c.append(el("div", "cog-meta", p.phase + ": " + p.summary)));
+  (r.turns || []).forEach((t) => { const p = el("div", "agent-turn"); p.append(agentAvatar(t.agent, "agent-avatar", t.avatar), el("span", "who", t.codename + " · " + t.nome + " "), document.createTextNode("(" + t.papel + "): " + t.text)); c.append(p); });
+  if (r.comparison && r.comparison.length > 1) {
+    c.append(el("div", "t", "Comparação de hipóteses"));
+    r.comparison.slice(0, 4).forEach((h) => c.append(el("div", "cog-meta", h.total.toFixed(2) + " — " + h.statement + "  [evid. " + h.evidencia.toFixed(2) + " · confiab. " + h.confiabilidade.toFixed(2) + " · coer. " + h.coerencia.toFixed(2) + " · valid. " + h.validacao.toFixed(2) + "]")));
+  }
+  c.append(el("div", "t", "Conclusão · confiança " + pct(r.confidence)), confBar(r.confidence), el("div", "", r.conclusion));
+  (r.justification || []).forEach((j) => c.append(el("div", "cog-meta", "• " + j)));
+  (r.experiments || []).filter((e) => e.final_code).forEach((e) => c.append(el("div", "cog-pre", e.final_code)));
+  return c;
+}
+$("#cogrun").onclick = async () => {
+  const q = $("#cogq").value.trim(); if (!q) return;
+  const b = $("#cogrun"), out = $("#cogout"); b.disabled = true; skeleton(out, 1);
+  try { out.replaceChildren(renderCycle(await api("/api/cognition/cycle", { problem: q }))); loadIndicators(); loadOps(); }
+  catch (e) { out.replaceChildren(el("div", "empty", "Erro: " + e.message)); }
+  finally { b.disabled = false; }
+};
+$("#cogq").onkeydown = (e) => { if (e.key === "Enter") $("#cogrun").click(); };
+$("#memrun").onclick = async () => {
+  const q = $("#memq").value.trim(); if (!q) return;
+  const out = $("#memout"); skeleton(out, 1);
+  try {
+    const r = await api("/api/memory/recall", { query: q }); out.replaceChildren();
+    if (!r.items.length) out.append(el("div", "empty", "Nada na memória sobre isso."));
+    r.items.forEach((i) => { const c = el("div", "card"); c.append(el("div", "t", i.type + " · " + i.origin + " · confiabilidade " + pct(i.reliability) + " · score " + i.score.toFixed(2)), el("div", "", i.text), el("div", "cog-meta", (i.reasons || []).join(", "))); out.append(c); });
+    if (r.expansion && r.expansion.length) out.append(el("div", "cog-meta", "Associados: " + r.expansion.join(", ")));
+    loadOps();
+  } catch (e) { out.replaceChildren(el("div", "empty", "Erro: " + e.message)); }
+};
+$("#memq").onkeydown = (e) => { if (e.key === "Enter") $("#memrun").click(); };
+async function loadContra() {
+  const box = $("#contra"), d = await api("/api/memory/contradictions"); box.replaceChildren();
+  if (!d.items.length) { box.append(el("div", "cog-meta", "Nenhuma contradição aberta.")); return; }
+  d.items.forEach((x) => {
+    const c = el("div", "card"); c.append(el("div", "t", "Contradição #" + x.id + " · " + x.kind),
+      el("div", "", "a) " + x.a_text + " (confiab. " + pct(x.a_reliability) + ")"), el("div", "", "b) " + x.b_text + " (confiab. " + pct(x.b_reliability) + ")"));
+    const act = el("div", "cog-actions");
+    [["a", "Manter a"], ["b", "Manter b"], ["auto", "Mais confiável (" + x.suggestion + ")"]].forEach(([k, label]) => {
+      const btn = el("button", "btn ghost small", label);
+      btn.onclick = async () => { await api("/api/memory/contradictions/resolve", { id: x.id, keep: k }); loadContra(); loadIndicators(); loadOps(); };
+      act.append(btn);
+    });
+    c.append(act); box.append(c);
+  });
+}
+function renderExperiment(r) {
+  const c = el("div", "card");
+  if (r.ok === false && r.reason) { c.append(el("div", "", r.reason)); return c; }
+  const ok = ["sucesso", "corrigido", "executado"].includes(r.status);
+  c.append(el("div", "t", "Experimento #" + r.id + " · " + r.status + " · " + r.passed + "/" + r.total + " testes · " + r.duration_ms + " ms" + (r.method ? " · " + r.method : "")));
+  c.append(el("div", ok ? "cog-ok" : "cog-bad", r.diagnosis ? r.diagnosis.explanation : ""));
+  (r.attempts || []).forEach((a) => c.append(el("div", "cog-meta", "Rodada " + a.round + ": " + a.label + " → " + a.passed + "/" + a.total)));
+  (r.test_results || []).forEach((t) => c.append(el("div", "cog-meta", (t.passed ? "✓ " : "✗ ") + t.name + (t.passed || t.got === undefined ? "" : " (obtido " + t.got + ", esperado " + t.expected + ")"))));
+  (r.violations || []).forEach((v) => c.append(el("div", "cog-bad", v)));
+  if (r.final_code) c.append(el("div", "cog-pre", r.final_code));
+  if (r.stdout) c.append(el("div", "cog-pre", r.stdout));
+  return c;
+}
+async function labCall(path, body, btn) {
+  const out = $("#labout"); btn.disabled = true; skeleton(out, 1);
+  try { const r = await api(path, body); out.replaceChildren(renderExperiment(r)); if (r.final_code) $("#labcode").value = r.final_code; loadIndicators(); loadOps(); }
+  catch (e) { out.replaceChildren(el("div", "empty", "Erro: " + e.message)); }
+  finally { btn.disabled = false; }
+}
+$("#labrun").onclick = () => { const code = $("#labcode").value; if (!code.trim()) return; labCall("/api/lab/run", { code, tests: $("#labtests").value }, $("#labrun")); };
+$("#labcreate").onclick = () => { const spec = $("#labspec").value.trim(); if (!spec) return; labCall("/api/lab/create", { spec }, $("#labcreate")); };
+let opModule = "";
+[["", "Tudo"], ["memoria", "Memória"], ["raciocinio", "Raciocínio"], ["laboratorio", "Laboratório"], ["ciclo", "Ciclo"]].forEach(([k, label]) => {
+  const c = el("span", "chip", label); c.dataset.k = k; c.onclick = () => { opModule = k; loadOps(); }; $("#opfilter").append(c);
+});
+async function loadOps() {
+  document.querySelectorAll("#opfilter .chip").forEach((c) => c.classList.toggle("on", c.dataset.k === opModule));
+  const d = await api("/api/cognition/history?limit=40" + (opModule ? "&module=" + opModule : "")), box = $("#ophist"); box.replaceChildren();
+  if (!d.items.length) { box.append(el("div", "empty", "Nenhuma operação ainda.")); return; }
+  d.items.forEach((o) => { const c = el("div", "card"); c.append(el("div", "t", o.created_at.replace("T", " ") + " · " + o.module + " · " + o.action + " · " + o.duration_ms + " ms" + (o.status !== "ok" ? " · " + o.status : "")), el("div", "", o.summary)); box.append(c); });
+}
+async function loadCog() {
+  try { await Promise.all([loadIndicators(), loadContra(), loadOps()]); }
+  catch (e) { $("#cogind").replaceChildren(el("div", "empty", "Erro ao carregar: " + e.message)); }
+}
 
 /* ---------- notas ---------- */
 async function loadNotes() {

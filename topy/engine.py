@@ -12,11 +12,18 @@ from . import (
     brain,
     classifier,
     clipboard,
+    cognition,
     config,
+    council,
     context,
     db,
     gittool,
     history,
+    lab,
+    memory,
+    oplog,
+    reasoning,
+    synth,
     understanding,
     paths,
     pending,
@@ -29,6 +36,9 @@ from . import (
     timeparse,
     ziptool,
 )
+
+
+from . import graphgen
 
 
 @dataclass
@@ -133,6 +143,8 @@ COMMANDS = [
     ("clima", _rx(r"^clima(?:\s+(?:em|de|para|na|no)\s+(?P<t>.+))?$")),
     ("clima", _rx(r"^(?:previsao(?:\s+do\s+tempo)?|tempo)(?:\s+(?:em|para|na|no)\s+(?P<t>.+))?$")),
     ("auditar", _rx(r"^(?:audite|auditar|auditoria)\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
+    ("unzip_open", _rx(r"^unzip\s+open\s+(?P<t>.+)$")),
+    ("unzip", _rx(r"^unzip\s+(?P<t>.+)$")),
     ("zip", _rx(r"^(?:zip|zipe|zipar|compacte|compactar)\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
     ("git_auto_commit", _rx(r"^(?:git\s+)?auto\s*commit(?:ar)?\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
     (
@@ -180,7 +192,7 @@ NO = _rx(r"^(?:nao|n|cancelar|cancela|cancele|deixa|abortar)$")
 SELF_TERMS = {"voce", "vc", "tu", "topy"}
 CLIP_TERMS = {"isso", "o que copiei", "o clipboard", "clipboard"}
 TEACH_REL = re.compile(
-    r"\s(é|são|significa|têm|tem|serve para|usa|fica em|foi criado por|foi criado em)\s", re.I
+    r"\s(não é|não são|é|são|significa|têm|tem|serve para|usa|fica em|foi criado por|foi criado em)\s", re.I
 )
 NEWS_WORDS = {"noticia", "noticias", "manchete", "manchetes"}
 FIN_TECH = {
@@ -742,11 +754,17 @@ def h_ensinar(c):
     eid = brain.learn(subject, rel, obj, "usuario", 2.0)
     row = db.row("SELECT weight FROM edges WHERE id=?", (eid,))
     again = row and row["weight"] > 2.0
-    return Reply(
-        f"{'Reforcei' if again else 'Anotado'}: {text.canon(subject)} {rel} {text.clip(obj, 160)}",
-        "ensinar",
-        edge_ids=[eid] if eid else [],
-    )
+    body = f"{'Reforcei' if again else 'Anotado'}: {text.canon(subject)} {rel} {text.clip(obj, 160)}"
+    # memória associativa: avisa se o fato novo contradiz algo que já sei
+    found = set(memory.detect_contradictions(subject)) if eid else set()
+    conflicts = [c for c in memory.list_contradictions("aberta", limit=200)
+                 if c["id"] in found and f"edge:{eid}" in (c["a_ref"], c["b_ref"])]
+    if conflicts:
+        c = conflicts[0]
+        other = c["b_text"] if c["a_ref"] == f"edge:{eid}" else c["a_text"]
+        body += (f"\n⚠️ Isso contradiz o que eu já sabia: \"{other}\" (contradição #{c['id']}). "
+                 f"Para decidir: resolva contradicao {c['id']} mantendo a|b")
+    return Reply(body, "ensinar", edge_ids=[eid] if eid else [])
 
 
 def h_treinar(c):
@@ -921,6 +939,32 @@ def h_auditar(c):
     if err:
         return err
     return Reply(ziptool.audit_text(p, ziptool.audit(p)), "auditar")
+
+
+def h_unzip(c):
+    raw = (c.path("t") or c.get("t") or "").strip().strip('"\'')
+    archive = Path(raw).expanduser()
+    if not archive.is_absolute():
+        archive = (Path.cwd() / archive).resolve()
+    try:
+        result = ziptool.extract_zip(archive)
+    except (OSError, ValueError, ziptool.zipfile.BadZipFile) as e:
+        return Reply(f"Não consegui descompactar: {e}", "unzip")
+    return Reply(f"ZIP extraído em: {result['folder']}\n{result['files']} arquivos, {actions.fmt_size(result['bytes'])} descompactados.", "unzip", data={"folder": result["folder"]})
+
+
+def h_unzip_open(c):
+    reply = h_unzip(c)
+    if reply.intent != "unzip":
+        return reply
+    folder = (reply.data or {}).get("folder")
+    if folder:
+        try:
+            actions.open_folder(folder)
+            reply.text += "\nPasta aberta no Explorador de Arquivos."
+        except actions.ActionError as e:
+            reply.text += f"\nExtraí, mas não consegui abrir a pasta: {e}"
+    return reply
 
 
 def h_zip(c):
@@ -1231,6 +1275,251 @@ def h_followup(msg):
     return None
 
 
+# ---------------------------------------------------------------- memória, raciocínio e laboratório
+
+COG_COMMANDS = [
+    ("conselho_decisoes", _rx(r"^(?:decisoes|historico\s+de\s+decisoes|decisoes\s+do\s+conselho)$")),
+    ("conselho_memoria", _rx(r"^(?:memoria|memorias)\s+(?:do|da|de)\s+(?P<a>nexo|duvida|faisca|forja|eco)$")),
+    ("conselho_segunda", _rx(r"^(?:segunda\s+analise|nova\s+analise|reanalise|refaca\s+a\s+analise)(?:\s+(?:da\s+)?(?:decisao\s+)?(?P<n>\d+))?$")),
+    ("conselho", _rx(r"^(?:conselho\s+de\s+agentes|conselho|convoque\s+o\s+conselho|reuna\s+o\s+conselho)(?:\s+(?:sobre|para))?\s*(?P<t>[\s\S]*)$")),
+    ("contradicao_resolver", _rx(r"^(?:resolva|resolver|resolve)\s+(?:a\s+)?contradicao\s+(?P<n>\d+)(?:\s+(?:mantendo|manter|fica|com)\s+(?:o\s+lado\s+)?(?P<k>a|b|auto))?$")),
+    ("contradicoes", _rx(r"^(?:contradicoes|verifique\s+(?:as\s+)?contradicoes|verificar\s+contradicoes|conflitos(?:\s+na\s+memoria)?)(?:\s+(?:de|sobre|em|do|da)\s+(?P<t>.+))?$")),
+    ("experimentar", _rx(r"^(?:experimente|experimentar|teste\s+(?:o|este|esse)\s+codigo|execute\s+(?:o|este|esse)\s+codigo|rode\s+(?:o|este|esse)\s+codigo)\s*(?P<t>[\s\S]+)$")),
+    ("criar_codigo", _rx(r"^(?:crie|criar|gere|gerar|implemente|implementar|escreva|programe|sintetize)\s+(?:uma\s+|um\s+|a\s+|o\s+)?(?:funcao|codigo|programa|algoritmo|script|rotina)\b(?P<t>[\s\S]*)$")),
+    ("laboratorio", _rx(r"^(?:experimentos|laboratorio|meus\s+experimentos|historico\s+do\s+laboratorio)$")),
+    ("indicadores", _rx(r"^(?:indicadores(?:\s+cognitivos)?|status\s+cognitivo|estado\s+cognitivo|metricas\s+cognitivas)$")),
+    ("historico_ops", _rx(r"^(?:historico\s+cognitivo|historico\s+de\s+operacoes|operacoes\s+cognitivas)$")),
+    ("recuperar", _rx(r"^(?:recupere|relembre|recorde|o\s+que\s+voce\s+lembra\s+(?:sobre|de|do|da)|memorias?\s+(?:sobre|de)|lembrancas\s+(?:sobre|de))\s+(?P<t>.+)$")),
+    ("associacoes", _rx(r"^(?:associacoes|conexoes)\s+(?:de|do|da|sobre)\s+(?P<t>.+)$")),
+    ("relacionar", _rx(r"^(?:relacione|associe|conecte)\s+(?P<a>.+?)\s+(?:com|a|ao|e)\s+(?P<b>.+)$")),
+    ("caminho", _rx(r"^(?:qual\s+(?:e\s+)?a\s+relacao\s+entre|como\s+se\s+relacionam)\s+(?P<a>.+?)\s+e\s+(?P<b>.+?)$")),
+    ("ciclo", _rx(r"^(?:raciocine|raciocinar|pense|analise|resolva|investigue)(?:\s+(?:sobre|o\s+problema|a\s+questao|o\s+caso))?\s*(?P<t>[\s\S]+)$")),
+]
+
+
+def _split_code_tests(raw):
+    """Separa código e testes: testes são linhas 'assert ...' no fim ou após uma linha '---'."""
+    raw = (raw or "").strip().strip("`")
+    raw = re.sub(r"^python\s*\n", "", raw)
+    if "\n---" in raw:
+        code, tests = raw.split("\n---", 1)
+        return code.strip("\n") + "\n", [t for t in tests.splitlines() if t.strip()]
+    lines = raw.splitlines()
+    tests = []
+    while lines and lines[-1].strip().startswith("assert "):
+        tests.insert(0, lines.pop().strip())
+    return "\n".join(lines) + "\n", tests
+
+
+def c_ciclo(c):
+    problem = c.get("t").strip(" :")
+    if not problem:
+        return Reply("Qual problema? Ex.: raciocine sobre devo usar python ou go para api", "ciclo")
+    res = cognition.cycle(problem)
+    board = res["board"]
+    return Reply(cognition.render(res), "ciclo", data={"cycle": _cycle_payload(res)},
+                 edge_ids=[int(e["ref"].split(":")[1]) for h in board["hypotheses"] if h["id"] == board.get("best")
+                           for e in h["evidence"] if str(e.get("ref", "")).startswith("edge:")])
+
+
+def _council_reply(d, intent):
+    if d.get("repeated"):
+        body = d["transcript"][0]["text"]
+    else:
+        q = d["quality"]
+        head = f"🔁 Segunda análise da decisão #{d['second_of']}: " if d.get("second_of") else "🏛️ "
+        body = (f"{head}Decisão #{d['id']}: {d['decision']}\nConfiança {d['confidence']:.0%} · qualidade {q['label']} ({q['score']:.2f}) · "
+                f"{len([t for t in d['transcript'] if t['kind'] == 'pergunta'])} pergunta(s) entre os agentes")
+        if d.get("second"):
+            body += " · segunda análise " + ("melhorou" if d["second"]["melhorou"] else "não mudou o resultado")
+    return Reply(body, intent, data={"council": d})
+
+
+def c_conselho(c):
+    problem = c.get("t").strip(" :")
+    if not problem:
+        return Reply("Qual problema? Ex.: conselho devo usar python ou go para api", "conselho")
+    force = c.msg.lstrip().lower().startswith("conselho!")
+    return _council_reply(council.convene(problem, force=force), "conselho")
+
+
+def c_conselho_segunda(c):
+    n = c.get("n")
+    try:
+        d = council.second_analysis(int(n) if n else None)
+    except LookupError:
+        return Reply("Ainda não há decisão do conselho para reanalisar. Use: conselho <problema>", "conselho")
+    return _council_reply(d, "conselho")
+
+
+def c_conselho_decisoes(c):
+    items = council.decisions(10)
+    if not items:
+        return Reply("Nenhuma decisão do conselho ainda. Use: conselho <problema>", "conselho")
+    mark = {1: " 👍", -1: " 👎", 0: ""}
+    lines = ["Últimas decisões do conselho:"]
+    for i in items:
+        lines.append(f"  #{i['id']} {i['created_at'][5:16].replace('T', ' ')} · {text.clip(i['problem'], 50)} → {text.clip(i['decision'], 70)} "
+                     f"(conf. {i['confidence']:.0%}, qualidade {i['quality']:.2f}{mark.get(i['feedback'], '')})")
+    return Reply("\n".join(lines), "conselho", data={"decisions": items})
+
+
+def c_conselho_memoria(c):
+    p = council.profile(text.fold(c.get("a")))
+    s = p["estatisticas"]
+    lines = [f"🧠 {p['nome']} ({p['codename']}) · {p['funcao']}", f"Estratégia: {p['estrategia']}",
+             "Traços: " + ", ".join(f"{k} {v:.2f}" for k, v in p["tracos"].items()),
+             f"Debates: {s['debates']} · perguntas: {s['questions']} · acertos: {s['hits']} · erros: {s['misses']} · confiança: {p['confianca']:.0%}"]
+    mem = [m for m in p["memoria"] if m["kind"] in ("posicao", "licao")][:5]
+    if mem:
+        lines.append("Lembranças recentes:")
+        lines += [f"  • [{m['kind']}] {text.clip(m['topic'], 40)}: {text.clip(m['content'], 80)}" + (f" ({m['outcome']})" if m["outcome"] else "") for m in mem]
+    else:
+        lines.append("Ainda sem lembranças: convoque o conselho com 'conselho <problema>'.")
+    return Reply("\n".join(lines), "conselho", data={"agent_profile": p})
+
+
+def _cycle_payload(res):
+    b = res["board"]
+    return {
+        "id": res["id"], "problem": res["problem"], "phases": res["phases"], "conclusion": res["conclusion"],
+        "confidence": res["confidence"], "type": b["analysis"]["type"], "steps": b["steps"], "turns": b["turns"],
+        "comparison": b.get("comparison", []), "justification": b.get("justification", []),
+        "experiments": b["experiments"], "learned": res["learned"], "session_id": b.get("session_id"),
+    }
+
+
+def c_recuperar(c):
+    q = c.get("t")
+    res = memory.recall(q)
+    if not res["items"]:
+        return Reply(f"Não encontrei nada na memória sobre '{q}'. Tente 'estude sobre {q}' ou 'aprenda que ...'.", "memoria_recuperar",
+                     data={"recall": res})
+    lines = [f"Lembro disto sobre '{q}':"]
+    for i in res["items"][:6]:
+        lines.append(f"  • {text.clip(i['text'], 160)} [{i['type']} · {i['origin']} · confiab. {i['reliability']:.2f} · "
+                     f"{', '.join(i['reasons']) or 'relevância'}]")
+    if res["expansion"]:
+        names = memory.adjacency()[1]
+        lines.append("Associados: " + ", ".join(names.get(k, k) for k in res["expansion"][:5]) + ".")
+    return Reply("\n".join(lines), "memoria_recuperar", data={"recall": res},
+                 edge_ids=[i["id"] for i in res["items"] if i["type"] == "fato"])
+
+
+def c_associacoes(c):
+    t = c.get("t")
+    items = memory.associations(t)
+    if not items:
+        return Reply(f"Não tenho associações para '{t}' no grafo.", "memoria_associacoes")
+    lines = [f"Associações de {t} (ativação espalhada):"]
+    for i in items[:8]:
+        lines.append(f"  • {i['name']} — {i['activation']:.2f} (via {' → '.join(i['path_names'])})")
+    return Reply("\n".join(lines), "memoria_associacoes", data={"associations": items})
+
+
+def c_relacionar(c):
+    a, b = c.get("a"), c.get("b")
+    eid = memory.associate(a, b)
+    if not eid:
+        return Reply("Não consegui relacionar esses termos (parecem genéricos demais).", "memoria_relacionar")
+    return Reply(f"Relacionei {text.canon(a)} ↔ {text.canon(b)} na memória.", "memoria_relacionar", edge_ids=[eid])
+
+
+def c_caminho(c):
+    a, b = c.get("a"), c.get("b")
+    hops = memory.path(a, b)
+    if hops is None:
+        return Reply(f"Não encontrei ligação entre {a} e {b} no grafo.", "memoria_caminho")
+    if not hops:
+        return Reply(f"{a} e {b} são o mesmo conceito para mim.", "memoria_caminho")
+    chain = " → ".join([hops[0]["from"]] + [f"({h['relation']}) {h['to']}" for h in hops])
+    return Reply(f"Ligação entre {a} e {b}: {chain}", "memoria_caminho", data={"path": hops})
+
+
+def c_contradicoes(c):
+    t = c.get("t")
+    memory.detect_contradictions(t or None)
+    items = memory.list_contradictions("aberta")
+    if t:
+        key = brain.resolve(t) or text.norm(t)
+        items = [i for i in items if i["subject"] == key]
+    if not items:
+        return Reply("Nenhuma contradição aberta na memória." if not t else f"Nenhuma contradição aberta sobre {t}.", "contradicoes")
+    lines = [f"{len(items)} contradição(ões) aberta(s):"]
+    for i in items[:10]:
+        lines.append(f"  #{i['id']} [{i['kind']}] a) {i['a_text']} (confiab. {i['a_reliability']:.2f})  ×  "
+                     f"b) {i['b_text']} (confiab. {i['b_reliability']:.2f}) → sugiro manter {i['suggestion']}")
+    lines.append("Para decidir: resolva contradicao <n> mantendo a|b (ou sem lado, para manter o mais confiável).")
+    return Reply("\n".join(lines), "contradicoes", data={"contradictions": items})
+
+
+def c_contradicao_resolver(c):
+    r = memory.resolve_contradiction(int(c.get("n")), c.get("k") or "auto")
+    if not r:
+        return Reply("Essa contradição não existe ou já foi resolvida.", "contradicoes")
+    return Reply(f"Contradição #{r['id']} resolvida: mantive \"{r['text']}\" e enfraqueci o outro lado.", "contradicoes")
+
+
+def c_experimentar(c):
+    code, tests = _split_code_tests(c.get("t"))
+    if not code.strip():
+        return Reply("Envie o código (e, opcionalmente, linhas 'assert ...' como testes).", "laboratorio")
+    res = lab.experiment(code, tests)
+    return Reply(lab.render(res), "laboratorio", data={"experiment": res})
+
+
+def c_criar_codigo(c):
+    res = lab.create(c.msg)
+    return Reply(lab.render(res), "laboratorio", data={"experiment": res})
+
+
+def c_laboratorio(c):
+    items = lab.list_experiments(10)
+    if not items:
+        return Reply("Nenhum experimento ainda. Ex.: crie uma função f(2)=4, f(3)=9", "laboratorio")
+    lines = ["Últimos experimentos:"]
+    lines += [f"  #{e['id']} {e['title']} — {e['status']} ({e['passed']}/{e['total']}) · {e['duration_ms']} ms" for e in items]
+    learned = [s for s in lab.strategies() if s["successes"]]
+    if learned:
+        lines.append("Correções aprendidas: " + ", ".join(f"{s['error_type']}→{s['strategy']} ({s['successes']}✓/{s['failures']}✗)" for s in learned[:6]))
+    return Reply("\n".join(lines), "laboratorio", data={"experiments": items})
+
+
+def c_indicadores(c):
+    i = oplog.indicators()
+    m, r, l, cy = i["memoria"], i["raciocinio"], i["laboratorio"], i["ciclo"]
+    return Reply(
+        f"Memória: {m['conceitos']} conceitos, {m['relacoes']} relações, {m['experiencias']} experiências "
+        f"(confiab. média {m['confiabilidade_media']:.2f}), {m['contradicoes_abertas']} contradição(ões) aberta(s).\n"
+        f"Raciocínio: {r['sessoes']} sessão(ões), confiança média {r['confianca_media']:.0%}.\n"
+        f"Laboratório: {l['experimentos']} experimento(s), {l['taxa_sucesso']:.0%} validados, {l['corrigidos']} corrigido(s) "
+        f"automaticamente, {l['estrategias_aprendidas']} estratégia(s) aprendida(s).\n"
+        f"Ciclos: {cy['execucoes']}, confiança média {cy['confianca_media']:.0%}.",
+        "indicadores", data={"indicators": i},
+    )
+
+
+def c_historico_ops(c):
+    ops = oplog.history(limit=15)
+    if not ops:
+        return Reply("Nenhuma operação cognitiva registrada ainda.", "historico_ops")
+    lines = ["Últimas operações:"]
+    lines += [f"  {o['created_at'][11:16]} [{o['module']}] {o['action']}: {o['summary']} ({o['duration_ms']} ms{', ' + o['status'] if o['status'] != 'ok' else ''})" for o in ops]
+    return Reply("\n".join(lines), "historico_ops", data={"operations": ops})
+
+
+def cognitive_route(f, msg):
+    """Comandos da memória associativa, raciocínio e laboratório (antes do cálculo e do classificador)."""
+    for name, rx in COG_COMMANDS:
+        m = rx.match(f)
+        if m:
+            return globals()["c_" + name](Cmd(msg, m))
+    # 'crie f(2)=4, f(3)=9': exemplos sem a palavra função
+    if re.match(r"^(?:crie|gere|sintetize|descubra)\b", f) and synth.parse_examples(msg)[1]:
+        return c_criar_codigo(Cmd(msg, re.match("", "")))
+    return None
+
+
 HANDLERS = {
     name: globals()["h_" + name]
     for name in {n for n, _ in COMMANDS}
@@ -1238,8 +1527,97 @@ HANDLERS = {
 }
 
 
+SLASH_GRAPH = {"generate-graph", "generate_graph", "generategraph", "gerar-grafo", "gerar_grafo", "grafo", "graph"}
+SLASH_RX = re.compile(r"^\s*/(?P<name>[A-Za-z][\w-]*)(?:\s+(?P<rest>.*))?$", re.S)
+GRAPH_USAGE = (
+    "/generate-graph lê um assunto, um texto ou um documento, pesquisa a fundo e devolve um grafo interativo (arquivo .html).\n"
+    "• Assunto: /generate-graph energia solar\n"
+    "• Texto: /generate-graph seguido do texto colado\n"
+    "• Documento: clique em 📎 (ou arraste o arquivo pra cá), ou /generate-graph ~/Documentos/relatorio.pdf\n"
+    "Aceito " + ", ".join(graphgen.SUPPORTED) + "."
+)
+
+
+def parse_slash(msg):
+    """('generate-graph', 'resto') se a mensagem é um comando /generate-graph; senão None."""
+    m = SLASH_RX.match(msg or "")
+    if not m or m["name"].lower() not in SLASH_GRAPH:
+        return None
+    return m["name"].lower(), (m["rest"] or "").strip()
+
+
+def graph_reply(result):
+    kinds = {"assunto": "do assunto", "texto": "do texto", "documento": "do documento"}
+    lines = [
+        f"Pronto! Gerei o grafo {kinds.get(result['kind'], '')} «{result['title']}»: "
+        f"{text.plural(result['nodes'], 'conceito', 'conceitos')} e {text.plural(result['edges'], 'relação', 'relações')}."
+    ]
+    if result["top"]:
+        lines.append("Conceitos principais: " + ", ".join(result["top"]) + ".")
+    if result["sources"]:
+        lines.append(f"Pesquisei {text.plural(len(result['sources']), 'fonte', 'fontes')} na web.")
+    elif result["kind"] == "assunto":
+        lines.append("Não consegui fontes online agora; montei com o que o Topy já sabia.")
+    lines += result["notes"]
+    lines.append("O arquivo abre no navegador: dá pra arrastar os nós, buscar conceitos e exportar PNG/JSON.")
+    lines.append("Quer que eu salve esse arquivo em alguma pasta?")
+    label = "Salvar o grafo numa pasta?"
+    r = Reply(
+        "\n".join(lines),
+        "grafo",
+        sources=result["sources"],
+        data={"graph_file": {"name": result["file"], "url": "/api/graph/file/" + result["file"], "nodes": result["nodes"], "edges": result["edges"]}},
+    )
+    token = pending.create("graph_save_ask", {"file": result["file"], "title": result["title"]}, label, minutes=30)
+    r.pending = {"token": token, "label": label, "yes": "Sim, salvar", "no": "Não"}
+    return r
+
+
+def h_generate_graph(rest):
+    if not rest:
+        return Reply(GRAPH_USAGE, "grafo")
+    if graphgen.looks_like_file(rest):
+        return graph_reply(graphgen.from_path(rest))
+    if graphgen.looks_like_path(rest) and "\n" not in rest and len(rest) < 300:
+        return Reply(f"Não achei o arquivo '{paths.clean(rest)}'. Confira o caminho ou envie pelo botão 📎.", "grafo")
+    if "\n" in rest or len(rest) > 160:
+        return graph_reply(graphgen.from_text(rest))
+    return graph_reply(graphgen.from_subject(rest))
+
+
+def graph_folder_answer(p, msg):
+    name = p["payload"]["file"]
+    if graphgen.file_path(name) is None:
+        pending.drop(p["token"])
+        return Reply("O arquivo desse grafo não existe mais. Gere de novo com /generate-graph.", "grafo")
+    try:
+        folder, created = graphgen.resolve_folder(msg)
+        if folder is None:
+            return Reply(
+                f"Não achei a pasta '{graphgen.clean_folder_input(msg)}'. Mande o caminho completo (ex.: ~/Documentos), "
+                "um atalho (Downloads, Desktop) ou o apelido de um projeto — ou diga 'cancela'.",
+                "grafo",
+            )
+        dest = graphgen.save_copy(name, folder)
+    except graphgen.GraphError as e:
+        return Reply(f"Não salvei: {e} Mande outra pasta ou diga 'cancela'.", "grafo")
+    pending.drop(p["token"])
+    extra = " (criei a pasta)" if created else ""
+    return Reply(f"Salvei o grafo{extra} em:\n{dest}", "grafo", data={"saved_path": str(dest)})
+
+
 def execute(p):
     kind, d = p["kind"], p["payload"]
+    if kind == "graph_save_ask":
+        pending.create("graph_folder", d, "Pasta para salvar o grafo", minutes=30)
+        return Reply(
+            "Em qual pasta? Mande o caminho (ex.: ~/Documentos ou C:\\Users\\voce\\Desktop), um atalho como Downloads "
+            "ou o apelido de um projeto. Se mudar de ideia, diga 'cancela'.",
+            "grafo",
+        )
+    if kind == "graph_folder":  # um "sim" solto não escolhe a pasta
+        pending.create("graph_folder", d, "Pasta para salvar o grafo", minutes=30)
+        return Reply("Preciso do caminho da pasta (ex.: ~/Documentos, Downloads ou o apelido de um projeto).", "grafo")
     if kind == "git_commit":
         r = gittool.commit(d["path"], d["message"], d["push"])
         out = f"Commit feito: {d['message']}"
@@ -1275,6 +1653,8 @@ def confirm(token=None, accept=True):
     if not p:
         return Reply("Não há nada pendente pra confirmar.", "confirmacao")
     if not accept:
+        if p["kind"] in ("graph_save_ask", "graph_folder"):
+            return Reply("Beleza, não salvei. O grafo continua disponível pra baixar na conversa.", "confirmacao")
         if p["kind"] == "git_push" and p["payload"].get("after_commit"):
             name = p["payload"].get("name") or Path(p["payload"]["path"]).name
             return Reply(
@@ -1395,7 +1775,16 @@ def normalize_route_input(message):
 def route(msg):
     if not msg:
         return variant("vazio")
+    slash = parse_slash(msg)
+    if slash:
+        return h_generate_graph(slash[1])
+    waiting = pending.latest("graph_folder")
+    if waiting and graphgen.looks_like_folder_answer(msg):
+        return graph_folder_answer(waiting, msg)
     f = normalize_route_input(msg)
+    cog = cognitive_route(f, msg)
+    if cog is not None:
+        return cog
     result = understanding.calculate(msg)
     if result is not None:
         return Reply(f"Você terá {result}.", "calculo")
@@ -1434,6 +1823,8 @@ def safe_route(msg):
         return Reply(f"Não fiz: {e}", "erro")
     except system_tools.SystemToolError as e:
         return Reply(f"Não fiz: {e}", "erro")
+    except graphgen.GraphError as e:
+        return Reply(f"Não deu pra gerar o grafo: {e}", "erro")
     except Exception as e:
         return Reply(f"Deu erro interno ({type(e).__name__}). Tente de outro jeito.", "erro")
 
@@ -1474,6 +1865,17 @@ def handle_confirm(token, accept):
     except subprocess.TimeoutExpired:
         reply = Reply("O git demorou demais e foi interrompido. Tente de novo.", "erro")
     return finalize("confirmação", reply)
+
+
+def handle_graph_upload(name, data, subject=""):
+    """Documento enviado pelo botão 📎: lê, pesquisa e devolve o grafo."""
+    try:
+        reply = graph_reply(graphgen.from_document(name, data, subject))
+    except graphgen.GraphError as e:
+        reply = Reply(f"Não deu pra gerar o grafo: {e}", "erro")
+    except Exception as e:
+        reply = Reply(f"Deu erro interno ({type(e).__name__}). Tente de outro jeito.", "erro")
+    return finalize(f"📎 {name}", reply)
 
 
 def handle_clipboard(raw):
