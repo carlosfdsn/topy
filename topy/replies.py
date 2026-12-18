@@ -53,6 +53,12 @@ HELP_CATEGORIES = [
         "id": "sistema",
         "title": "Sistema",
         "items": [
+            {"cmd": "status pc", "desc": "uso atual de CPU, RAM e tempo ligado"},
+            {"cmd": "portas", "desc": "portas TCP locais e processos associados"},
+            {"cmd": "matar <porta ou processo>", "desc": "encerra processo somente após confirmação"},
+            {"cmd": "maiores arquivos <pasta>", "desc": "lista os 10 arquivos mais pesados"},
+            {"cmd": "organize downloads", "desc": "prévia e confirmação antes de mover arquivos"},
+            {"cmd": "senha <tamanho>", "desc": "gera senha aleatória forte e copia para o clipboard"},
             {"cmd": "disco", "desc": "espaço livre"},
             {"cmd": "clipboard", "desc": "leio o que você copiou (Ctrl+C)"},
             {"cmd": "limpe pycache <projeto>", "desc": "apaga __pycache__ (com confirmação)"},

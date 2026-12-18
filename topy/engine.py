@@ -22,6 +22,7 @@ from . import (
     research,
     routines,
     study,
+    system_tools,
     text,
     timeparse,
     ziptool,
@@ -46,7 +47,12 @@ def _rx(p):
 
 COMMANDS = [
     ("hora_data", _rx(r"^(?:que\s+horas?\s+sao|qual\s+(?:e\s+)?a\s+hora|que\s+dia\s+e\s+hoje|qual\s+(?:e\s+)?a\s+data(?:\s+de\s+hoje)?)$")),
-    ("status_pc", _rx(r"^(?:status\s+do\s+pc|status\s+do\s+computador|diagnostico\s+do\s+pc)$")),
+    ("status_pc", _rx(r"^(?:status\s+pc|status\s+do\s+pc|status\s+do\s+computador|diagnostico\s+do\s+pc)$")),
+    ("portas", _rx(r"^portas$")),
+    ("matar", _rx(r"^matar\s+(?P<t>.+)$")),
+    ("maiores_arquivos", _rx(r"^maiores\s+arquivos\s+(?P<t>.+)$")),
+    ("organize_downloads", _rx(r"^organize\s+downloads$")),
+    ("senha", _rx(r"^senha\s+(?P<n>\d{1,3})$")),
     ("pergunta_aberta", _rx(r"^(?:(?P<t>.+?)\s+vale\s+a\s+pena|como\s+funciona\s+(?P<u>.+?))\s*\??$")),
     ("quem_sou", _rx(r"^(?:quem\s+eu\s+sou|o\s+que\s+voce\s+sabe\s+sobre\s+mim)\s*\??$")),
     ("personalidade_topy", _rx(r"^(?:como\s+voce\s+descreveria\s+(?:a\s+)?sua\s+personalidade|qual\s+(?:e\s+)?sua\s+personalidade|como\s+e\s+sua\s+personalidade)\s*\??$")),
@@ -225,46 +231,63 @@ def h_status_pc(c):
     import os
     import platform
     import shutil
-
-    root = __import__("pathlib").Path.home()
+    from pathlib import Path
+    root = Path.home()
     usage = shutil.disk_usage(root)
-    lines = [
+    details = [
         f"Sistema: {platform.system()} {platform.release()} ({platform.machine()}).",
         f"Processador: {platform.processor() or 'não identificado'}; {os.cpu_count() or '?'} núcleo(s) lógico(s).",
         f"Disco principal: {usage.free / 1024**3:.1f} GB livres de {usage.total / 1024**3:.1f} GB.",
     ]
-    memory = None
-    try:
-        if platform.system() == "Windows":
-            import ctypes
-            class MEMORYSTATUSEX(ctypes.Structure):
-                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-            state = MEMORYSTATUSEX()
-            state.dwLength = ctypes.sizeof(state)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
-                memory = (state.ullTotalPhys, state.ullAvailPhys, state.dwMemoryLoad)
-        elif platform.system() == "Linux":
-            values = {}
-            with open("/proc/meminfo", encoding="ascii") as meminfo:
-                for line in meminfo:
-                    key, value = line.split(":", 1)
-                    if key in ("MemTotal", "MemAvailable"):
-                        values[key] = int(value.strip().split()[0]) * 1024
-            if values.get("MemTotal"):
-                total, available = values["MemTotal"], values.get("MemAvailable", 0)
-                memory = (total, available, round((total - available) / total * 100))
-    except (OSError, AttributeError, ValueError):
-        memory = None
-    if memory:
-        total, available, percent = memory
-        lines.append(f"Memória RAM: {available / 1024**3:.1f} GB disponíveis de {total / 1024**3:.1f} GB ({percent}% em uso).")
-    else:
-        lines.append("Memória RAM: leitura não disponível neste sistema.")
-    return Reply("\n".join(lines), "status_pc")
+    return Reply(system_tools.pc_status() + "\n" + "\n".join(details), "status_pc")
+
+
+def h_portas(c):
+    return Reply(system_tools.ports_report(), "portas")
+
+
+def h_matar(c):
+    target = c.get("t")
+    found = system_tools.find_process(target)
+    label = f"Encerrar {found['name']} (PID {found['pid']})"
+    r = Reply(
+        f"Encontrei {found['name']} (PID {found['pid']}) para '{target}'. "
+        "Isso pode interromper um aplicativo ou serviço. Deseja continuar?",
+        "sistema_confirmacao",
+    )
+    return with_confirm(r, "kill_process", found, label)
+
+
+def h_maiores_arquivos(c):
+    root, items = system_tools.largest_files(c.get("t"))
+    if not items:
+        return Reply(f"Não encontrei arquivos em {root}.", "maiores_arquivos")
+    lines = [f"10 maiores arquivos em {root}:"]
+    lines.extend(f"{i}. {path.relative_to(root)} — {system_tools._format_size(size)}" for i, (size, path) in enumerate(items, 1))
+    return Reply("\n".join(lines), "maiores_arquivos")
+
+
+def h_organize_downloads(c):
+    root, plan = system_tools.downloads_preview()
+    if not plan:
+        return Reply(f"Não encontrei arquivos soltos compatíveis para organizar em {root}.", "organize_downloads")
+    counts = {}
+    for item in plan: counts[item["category"]] = counts.get(item["category"], 0) + 1
+    lines = [f"Prévia da organização de {root}:"]
+    for item in plan[:30]:
+        lines.append(f"• {item['name']} → {item['category']}/")
+    if len(plan) > 30: lines.append(f"… e mais {len(plan)-30} arquivo(s).")
+    lines.append("\nNada foi movido ainda. Confirma a movimentação dos arquivos listados?")
+    label = f"Mover {len(plan)} arquivo(s) solto(s) em Downloads para subpastas"
+    return with_confirm(Reply("\n".join(lines), "organize_downloads"), "organize_downloads",
+                          {"root": str(root), "plan": plan}, label)
+
+
+def h_senha(c):
+    length = int(c.get("n"))
+    password = system_tools.generate_password(length)
+    # Não persistir a senha no histórico/chat; ela fica somente no clipboard.
+    return Reply(f"Senha forte de {length} caracteres gerada e copiada para o clipboard. Não registrei o conteúdo da senha no histórico.", "senha")
 
 
 def h_quem_sou(c):
@@ -963,6 +986,13 @@ def execute(p):
     if kind == "clean_pycache":
         n, size = actions.clean_pycache(d["path"])
         return Reply(f"Apaguei {n} pasta(s) __pycache__ e liberei {actions.fmt_size(size)}.", "acao")
+    if kind == "kill_process":
+        return Reply(system_tools.kill_process(d["pid"], d["name"]), "sistema")
+    if kind == "organize_downloads":
+        moved, skipped = system_tools.organize_downloads(d["root"], d["plan"])
+        msg = f"Organização concluída: movi {len(moved)} arquivo(s)."
+        if skipped: msg += f"\nIgnorei {len(skipped)} arquivo(s) que mudaram desde a prévia."
+        return Reply(msg, "sistema")
     return Reply("Ação desconhecida.", "erro")
 
 
@@ -1118,6 +1148,8 @@ def safe_route(msg):
         return Reply(f"Git: {e}", "erro")
     except actions.ActionError as e:
         return Reply(f"Não fiz: {e}", "erro")
+    except system_tools.SystemToolError as e:
+        return Reply(f"Não fiz: {e}", "erro")
     except Exception as e:
         return Reply(f"Deu erro interno ({type(e).__name__}). Tente de outro jeito.", "erro")
 
@@ -1153,7 +1185,7 @@ def handle(message):
 def handle_confirm(token, accept):
     try:
         reply = confirm(token, accept)
-    except (gittool.GitError, actions.ActionError) as e:
+    except (gittool.GitError, actions.ActionError, system_tools.SystemToolError) as e:
         reply = Reply(f"Não fiz: {e}", "erro")
     return finalize("confirmação", reply)
 
