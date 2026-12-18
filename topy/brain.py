@@ -147,7 +147,7 @@ def define(term):
             break
     if not parts:
         return None
-    return text.clip(" ".join(parts), 380), ids
+    return text.clip_sentences(" ".join(parts), 380), ids
 
 
 def _build():

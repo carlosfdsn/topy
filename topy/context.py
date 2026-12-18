@@ -18,11 +18,52 @@ def _get(url, params):
         return r.json()
 
 
+_session = {"loc": None}
+
+
+def reset_session():
+    _session["loc"] = None
+
+
 def get_location():
+    """Prioridade: cidade definida à mão > localização detectada (GPS/IP, só nesta sessão) > padrão."""
     loc = db.get_setting("location")
     if loc:
-        return loc
-    return {"name": config.DEFAULT_CITY, "lat": config.DEFAULT_LAT, "lon": config.DEFAULT_LON}
+        return {**loc, "source": "manual"}
+    if _session["loc"]:
+        return _session["loc"]
+    return {"name": config.DEFAULT_CITY, "lat": config.DEFAULT_LAT, "lon": config.DEFAULT_LON, "source": "padrão"}
+
+
+def city_name():
+    """Nome da cidade pra buscas; vazio se só temos coordenadas."""
+    city = get_location()["name"].split(",")[0].strip()
+    return "" if text.is_noise(city) else city
+
+
+def reverse(lat, lon):
+    try:
+        d = _get(
+            "https://nominatim.openstreetmap.org/reverse",
+            {"format": "jsonv2", "lat": lat, "lon": lon, "zoom": 10, "accept-language": "pt-BR"},
+        )
+        a = d.get("address") or {}
+        city = a.get("city") or a.get("town") or a.get("village") or a.get("municipality") or a.get("county")
+        if city:
+            return city + (f", {a['state']}" if a.get("state") else "")
+    except Exception:
+        pass
+    return f"{lat:.2f}, {lon:.2f}"
+
+
+def set_session_location(lat, lon, name="", source="gps"):
+    loc = {"name": text.canon(name) or reverse(lat, lon), "lat": lat, "lon": lon, "source": source}
+    _session["loc"] = loc
+    return loc
+
+
+def clear_manual():
+    db.set_setting("location", None)
 
 
 def geocode(city):
@@ -90,9 +131,8 @@ def weather_text(w):
 
 
 def local_news(limit=5):
-    loc = get_location()
-    city = loc["name"].split(",")[0]
-    return research.news(city, limit)
+    city = city_name()
+    return research.news(city, limit) if city else []
 
 
 def add_note(body):

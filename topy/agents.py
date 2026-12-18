@@ -88,15 +88,20 @@ def context(topic):
     isa = ""
     for r in rows:
         if r["relation"] == "é":
-            isa = text.clip(r["object"].rstrip("."), 110) + "."
-            break
+            isa = text.clip_sentences(r["object"].rstrip(".") + ".", 140, strict=True)
+            if isa:
+                break
     heads = db.rows(
         "SELECT term FROM knowledge WHERE kind='manchete' AND text=? ORDER BY id DESC LIMIT 8",
         (text.norm(key),),
     )
     return {
         "topic": brain.display(text.norm(key)) if rows else key,
-        "facts": [(r["id"], text.clip(brain.fact_sentence(r), 170)) for r in rows],
+        "facts": [
+            (r["id"], s)
+            for r in rows
+            if (s := text.clip_sentences(brain.fact_sentence(r), 170, strict=True))
+        ],
         "concepts": brain.concepts(key, 10),
         "headlines": [h["term"] for h in heads],
         "def": d[0] if d else "",

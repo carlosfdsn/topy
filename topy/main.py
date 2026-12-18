@@ -114,6 +114,34 @@ def knowledge_clean():
     return {"removed": brain.clean_noise(), "stats": brain.stats()}
 
 
+class LocationIn(BaseModel):
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    name: str = Field(default="", max_length=80)
+    source: str = Field(default="gps", pattern="^(gps|ip)$")
+    city: str = Field(default="", max_length=80)
+    auto: bool = False
+
+
+@app.get("/api/location")
+def location_get():
+    return {"location": context.get_location()}
+
+
+@app.post("/api/location")
+def location_set(body: LocationIn):
+    if body.auto:
+        context.clear_manual()
+    elif body.city.strip():
+        if not context.set_location(body.city):
+            raise HTTPException(404, "cidade não encontrada")
+    elif body.lat is not None and body.lon is not None:
+        context.set_session_location(body.lat, body.lon, body.name, body.source)
+    else:
+        raise HTTPException(400, "informe lat/lon, city ou auto")
+    return {"location": context.get_location()}
+
+
 @app.get("/api/debates")
 def debates():
     out = []

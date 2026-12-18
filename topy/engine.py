@@ -70,6 +70,10 @@ COMMANDS = [
             r"(?:\s+(?:como|para))?|mude\s+(?:a\s+)?(?:cidade|localizacao)\s+para)\s+(?P<t>.+)$"
         ),
     ),
+    (
+        "localizacao_auto",
+        _rx(r"^(?:(?:use|usar|volte\s+para)\s+(?:a\s+)?(?:minha\s+)?localizacao\s+(?:automatica|atual)|localizacao\s+automatica)$"),
+    ),
     ("briefing_hora", _rx(r"^briefing\s+(?:as\s+)?(?P<h>\d{1,2})(?:[:h](?P<mi>\d{2}))?h?$")),
     ("clima", _rx(r"^clima(?:\s+(?:em|de|para|na|no)\s+(?P<t>.+))?$")),
     ("clima", _rx(r"^(?:previsao(?:\s+do\s+tempo)?|tempo)(?:\s+(?:em|para|na|no)\s+(?P<t>.+))?$")),
@@ -284,8 +288,13 @@ def h_pesquisar(c):
 
 
 def h_noticias(c):
-    q = clip_topic(c.get("t"))
-    return news_reply(q) if q else news_reply(context.get_location()["name"].split(",")[0], "noticias")
+    q = clip_topic(c.get("t")) or context.city_name()
+    if not q:
+        return Reply(
+            "Não sei sua cidade ainda. Diga 'minha cidade é <cidade>' ou permita a localização no navegador.",
+            "noticias",
+        )
+    return news_reply(q, "noticias" if not c.get("t") else "pesquisar")
 
 
 def h_anotar(c):
@@ -333,6 +342,18 @@ def h_localizacao(c):
     if not loc:
         return Reply("Não consegui localizar essa cidade agora.", "localizacao")
     return Reply(f"Localização padrão: {loc['name']}. Uso no clima e nas notícias locais.", "localizacao")
+
+
+def h_localizacao_auto(c):
+    context.clear_manual()
+    loc = context.get_location()
+    if loc["source"] == "padrão":
+        return Reply(
+            f"Cidade manual removida. Ainda não detectei sua localização (uso {loc['name']}). "
+            "Permita a localização no navegador e recarregue a página.",
+            "localizacao",
+        )
+    return Reply(f"Usando sua localização automática: {loc['name']}.", "localizacao")
 
 
 def h_briefing_hora(c):
@@ -585,6 +606,10 @@ def repos_reply():
 
 
 def direct(intent):
+    if intent == "ajuda":
+        r = variant("ajuda")
+        r.data = {"help": replies.HELP_CATEGORIES}
+        return r
     if intent in replies.VARIANTS:
         return variant(intent)
     table = {
@@ -612,7 +637,7 @@ def fallback(msg):
     if hits:
         body = " ".join(brain.fact_sentence(h) for h in hits)
         ids = [h["id"] for h in hits]
-        return Reply(text.clip(body, 420), "memoria", edge_ids=ids, sources=edge_links(ids))
+        return Reply(text.clip_sentences(body, 420), "memoria", edge_ids=ids, sources=edge_links(ids))
     return variant("desconhecido")
 
 

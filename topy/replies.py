@@ -3,22 +3,67 @@ import random
 
 from . import brain, classifier, config, db
 
-HELP = """Comandos:
-• estude sobre <tema> — pesquiso (Wikipedia/DuckDuckGo/RSS), extraio fatos pro grafo, gero resumo e flashcards
-• agende estudo de <tema> | estudos agendados | pare estudo de <tema>
-• o que é <X> — definição curta da memória
-• aprenda que <X é Y> — ensina um fato
-• pesquise <termo> | notícias <termo> — busca notícias (só quando você pede, ou ticker/finanças/tech)
-• treine os agentes [sobre <tema>] — 5 agentes debatem usando o grafo
-• anote que <texto> | lembre-me de <algo> amanhã às 9h | minhas notas | meus lembretes
-• minha cidade é <cidade> | clima [em <cidade>] | briefing | briefing às 07:30
-• alias <nome> = <caminho> | meus aliases | remova alias <nome>
-• audite <projeto> | zip <projeto>
-• git status <projeto> | git diff <projeto> | commit <projeto> [: mensagem] | commit local <projeto> | push <projeto>
-• disco | limpe pycache <projeto> | abra pasta <projeto> | abra vscode <projeto>
-• clipboard — leio o que você copiou (Ctrl+C)
-• limpar ruido — apago do cérebro gírias, números/anos e palavras genéricas
-• 👍/👎 nas respostas me ensinam"""
+# Fonte única do "ajuda": a UI desenha cartões clicáveis; o texto puro é o fallback.
+# Comandos com <...> só preenchem o campo; os demais são enviados direto.
+HELP_CATEGORIES = [
+    {
+        "id": "estudo",
+        "title": "Estudo & Memória",
+        "items": [
+            {"cmd": "estude sobre <tema>", "desc": "pesquisa, grava no grafo, resume e cria flashcards"},
+            {"cmd": "agende estudo de <tema>", "desc": "estuda todo dia às 03:00"},
+            {"cmd": "estudos agendados", "desc": "lista os temas agendados"},
+            {"cmd": "o que é <X>", "desc": "definição curta da memória"},
+            {"cmd": "aprenda que <X é Y>", "desc": "ensina um fato"},
+            {"cmd": "pesquise <termo>", "desc": "busca notícias (só quando você pede)"},
+            {"cmd": "treine os agentes", "desc": "5 agentes debatem usando o grafo"},
+            {"cmd": "limpar ruido", "desc": "apaga gírias, números e palavras genéricas"},
+        ],
+    },
+    {
+        "id": "clima",
+        "title": "Clima & Rotina",
+        "items": [
+            {"cmd": "clima", "desc": "tempo agora no seu local"},
+            {"cmd": "minha cidade é <cidade>", "desc": "define a cidade manualmente"},
+            {"cmd": "usar localizacao automatica", "desc": "volta a usar GPS/IP"},
+            {"cmd": "briefing", "desc": "clima, notícias locais, repos e lembretes"},
+            {"cmd": "anote que <texto>", "desc": "salva uma nota"},
+            {"cmd": "lembre-me de <algo> amanhã às 9h", "desc": "cria um lembrete"},
+            {"cmd": "minhas notas", "desc": "lista as notas"},
+            {"cmd": "meus lembretes", "desc": "lista os lembretes"},
+        ],
+    },
+    {
+        "id": "dev",
+        "title": "Dev & Git",
+        "items": [
+            {"cmd": "alias <nome> = <caminho>", "desc": "atalho pra uma pasta de projeto"},
+            {"cmd": "meus aliases", "desc": "lista os atalhos"},
+            {"cmd": "audite <projeto>", "desc": "procura segredos e problemas"},
+            {"cmd": "zip <projeto>", "desc": "compacta sem node_modules/.env"},
+            {"cmd": "git status <projeto>", "desc": "estado do repositório"},
+            {"cmd": "git diff <projeto>", "desc": "resumo das mudanças"},
+            {"cmd": "commit <projeto>", "desc": "commit + push com confirmação"},
+            {"cmd": "push <projeto>", "desc": "envia a branch"},
+        ],
+    },
+    {
+        "id": "sistema",
+        "title": "Sistema",
+        "items": [
+            {"cmd": "disco", "desc": "espaço livre"},
+            {"cmd": "clipboard", "desc": "leio o que você copiou (Ctrl+C)"},
+            {"cmd": "limpe pycache <projeto>", "desc": "apaga __pycache__ (com confirmação)"},
+            {"cmd": "abra pasta <projeto>", "desc": "abre no explorador"},
+            {"cmd": "abra vscode <projeto>", "desc": "abre no VS Code"},
+        ],
+    },
+]
+
+HELP = "Comandos:\n" + "\n".join(
+    f"• {i['cmd']} — {i['desc']}" for cat in HELP_CATEGORIES for i in cat["items"]
+) + "\n• 👍/👎 nas respostas me ensinam"
 
 VARIANTS = {
     "saudacao": [

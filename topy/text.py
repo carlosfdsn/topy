@@ -61,10 +61,46 @@ def clip(s, n):
 _SENT = re.compile(r"(?<=[.!?])\s+(?=[A-ZÀ-Ý0-9\"“])")
 
 
+def plural(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def dedupe(sents, threshold=0.75):
+    """Remove frases repetidas ou quase iguais (sobreposição de palavras-chave), mantendo a ordem."""
+    kept, sigs = [], []
+    for s in sents:
+        sig = set(keywords(s)) or {norm(s)}
+        if any(len(sig & o) / len(sig | o) >= threshold for o in sigs):
+            continue
+        kept.append(s)
+        sigs.append(sig)
+    return kept
+
+
 def sentences(raw, min_len=25, max_len=400):
     raw = re.sub(r"\[\d+\]", "", raw or "")
     raw = re.sub(r"\s+", " ", raw).strip()
-    return [p.strip() for p in _SENT.split(raw) if min_len <= len(p.strip()) <= max_len]
+    return dedupe([p.strip() for p in _SENT.split(raw) if min_len <= len(p.strip()) <= max_len])
+
+
+def clip_sentences(raw, n, strict=False):
+    """Corta só em fim de frase (. ! ?), nunca no meio de uma palavra.
+
+    A primeira frase é sempre mantida inteira, mesmo acima de n; com strict=True,
+    se ela não couber, devolve "" (quem chama decide o que fazer)."""
+    out = ""
+    for p in _SENT.split(" ".join((raw or "").split())):
+        cand = f"{out} {p}".strip()
+        if out and len(cand) > n:
+            break
+        out = cand
+        if len(out) > n:
+            return "" if strict else _end(out)
+    return _end(out)
+
+
+def _end(s):
+    return s if not s or s.endswith((".", "!", "?")) else s + "."
 
 
 def original_forms(raw):
@@ -86,7 +122,9 @@ def top_keywords(sents, exclude="", k=8):
     except ValueError:
         return []
     scores = np.asarray(mat.sum(axis=0)).ravel()
+    scores = scores + np.asarray(mat[:2].sum(axis=0)).ravel()  # termos da(s) frase(s) de definição pesam mais
     terms = vec.get_feature_names_out()
+    scores = scores * np.array([1 + min(len(t), 12) / 24 for t in terms])  # termos técnicos (mais longos) primeiro
     forms = original_forms(" ".join(sents))
     out = []
     for i in scores.argsort()[::-1]:

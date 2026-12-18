@@ -83,4 +83,4 @@ def analyze(raw):
     summary = " ".join(text.summarize(s, 2)) or text.clip(s, 240)
     kws = text.top_keywords(text.sentences(s), k=3) or text.keywords(s)[:3]
     tip = f" Sugestão: 'estude sobre {kws[0]}'." if kws else ""
-    return f"{head}: {text.clip(summary, 380)}{tip}"
+    return f"{head}: {text.clip_sentences(summary, 380)}{tip}"

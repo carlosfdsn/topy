@@ -5,7 +5,7 @@ from . import brain, config, db, research, text
 _IS = re.compile(r"^(?P<s>[^,.;:()]{2,60}?)\s+(?P<v>é|foi|são|era)\s+(?P<o>.{8,240})$")
 _CREATED = re.compile(
     r"\b(?:fundad[oa]|criad[oa]|lançad[oa]|criou|fundou|lançou|desenvolvid[oa])\s+"
-    r"(?P<p>em|por|pela|pelo)\s+(?P<o>[^,.;]{3,60})",
+    r"(?P<p>em|por|pela|pelo)\s+(?P<o>(?:(?!\s+e\s+\w+(?:ad|id)[oa]s?\b)[^,.;]){3,60})",
     re.I,
 )
 
@@ -15,16 +15,30 @@ def _related(subject, topic):
     return bool(a) and (b in a or a in b)
 
 
+_DATE = re.compile(r"^(?:\d{1,2}\s+de\s+\w+\s+de\s+\d{4}|\w+\s+de\s+\d{4}|\d{4})", re.I)
+
+
+def _when(o):
+    m = _DATE.match(o.strip())
+    return m.group(0) if m else o.strip()
+
+
+_WHO_END = re.compile(r"\s+(?:e\s+(?=\w+(?:ad[oa]s?|id[oa]s?)\b)|com\s|em\s|que\s|para\s|onde\s)", re.I)
+
+
+def _who(o):
+    return _WHO_END.split(o.strip(), maxsplit=1)[0].strip()
+
+
 def extract_facts(topic, sents):
     out = []
     for s in sents:
         m = _IS.match(s.rstrip(". "))
         if m and _related(m["s"], topic) and len(out) < 3:
             out.append((topic, "é", m["o"].strip()))
-        c = _CREATED.search(s)
-        if c:
+        for c in _CREATED.finditer(s):
             rel = "criado em" if c["p"].lower() == "em" else "criado por"
-            out.append((topic, rel, c["o"].strip()))
+            out.append((topic, rel, _when(c["o"]) if rel == "criado em" else _who(c["o"])))
     return out
 
 
@@ -35,21 +49,42 @@ def _cloze(sentence, keyword):
     return pat.sub("_____", sentence, count=1)
 
 
-def flashcards(topic, definition, sents, keywords, limit=5):
-    cards = []
+def flashcards(topic, definition, sents, keywords, facts=(), limit=5, minimum=3):
+    """Cartões de pergunta e resposta (3 a 5 quando há material)."""
+    cards, seen = [], set()
+
+    def add(q, a):
+        a = (a or "").strip()
+        if q and a and text.norm(a) not in seen and len(cards) < limit:
+            seen.add(text.norm(a))
+            cards.append((q, a))
+
     if definition:
-        cards.append((f"O que é {topic}?", definition))
+        add(f"O que é {topic}?", text.clip_sentences(definition, 300))
+    for _, rel, obj in facts:
+        if rel == "criado por":
+            add(f"Quem criou {topic}?", obj)
+        elif rel == "criado em":
+            add(f"Quando {topic} foi criado?", obj)
     for kw in keywords:
         for s in sents:
-            if len(s) > 220 or text.norm(topic) in text.norm(s) and len(s) > 160:
-                continue
-            q = _cloze(s, kw)
-            if q:
-                cards.append((q, kw))
+            if len(s) <= 220 and re.search(re.escape(kw), s, re.I) and text.norm(s) not in seen:
+                add(f"Qual é a relação entre {kw} e {topic}?", s)
                 break
-        if len(cards) >= limit:
+    for kw in keywords:  # reforço: lacunas (cloze) se ainda faltar cartão
+        if len(cards) >= minimum:
             break
-    return cards[:limit]
+        for s in sents:
+            q = _cloze(s, kw) if len(s) <= 220 else None
+            if q and text.norm(kw) not in seen:
+                add(q, kw)
+                break
+    for s in sents:  # último recurso: fatos soltos
+        if len(cards) >= minimum:
+            break
+        if len(s) <= 220:
+            add(f"Cite um fato sobre {topic}.", s)
+    return cards
 
 
 def study(topic, gathered=None):
@@ -93,11 +128,16 @@ def study(topic, gathered=None):
             definition = first
             brain.learn(topic, "definição", first, source_tag, 1.0)
         learned += 1
-    for s, r, o in extract_facts(topic, ref_sents[1:]):
+    facts = extract_facts(topic, ref_sents[1:])
+    for s, r, o in facts:
         if brain.learn(s, r, o, source_tag, 1.0):
             learned += 1
 
-    kws = text.top_keywords(all_sents, exclude=topic, k=8)
+    # termos técnicos vêm primeiro das definições (Wikipedia/DuckDuckGo); notícias só completam
+    kws = text.top_keywords(ref_sents, exclude=topic, k=8)
+    if len(kws) < 8:
+        have = {text.norm(k) for k in kws}
+        kws += [k for k in text.top_keywords(news_sents, exclude=topic, k=8) if text.norm(k) not in have][: 8 - len(kws)]
     for kw in kws:
         if brain.learn(topic, "relaciona-se com", kw, source_tag, 1.0):
             learned += 1
@@ -112,7 +152,7 @@ def study(topic, gathered=None):
     if summary:
         db.save_knowledge("resumo", topic, summary, ", ".join(sources))
 
-    cards = flashcards(topic, definition, ref_sents or all_sents, kws)
+    cards = flashcards(topic, definition, ref_sents or all_sents, kws, facts)
     for q, a in cards:
         db.save_knowledge("flashcard", q, a, topic)
 
@@ -142,11 +182,12 @@ def describe(result):
     if not result["ok"]:
         return f"Não consegui estudar '{result['topic']}': {result['error']}."
     lead = result["summary"] or result["definition"]
-    lines = [text.clip(lead, 520)] if lead else []
+    lines = [text.clip_sentences(lead, 520)] if lead else []
     if result["concepts"]:
         lines.append("Conceitos: " + ", ".join(result["concepts"][:6]) + ".")
     lines.append(
-        f"Registrei {result['learned']} fatos no grafo e {len(result['flashcards'])} flashcards."
+        f"Registrei {text.plural(result['learned'], 'fato', 'fatos')} no grafo e "
+        f"{text.plural(len(result['flashcards']), 'flashcard', 'flashcards')}."
     )
     return "\n".join(lines)
 

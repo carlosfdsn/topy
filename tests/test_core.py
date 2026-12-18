@@ -200,3 +200,85 @@ def test_direct_replies_and_sources(env):
     assert all(s["url"].startswith(("http://", "https://")) for s in n["sources"])
     assert engine.link("x", "javascript:alert(1)") is None
     assert not engine.handle("ajuda")["text"].startswith("Eu sou")
+
+
+def test_clip_sentences_never_cuts_mid_word():
+    t = "Primeira frase completa aqui. Segunda frase também está completa! Terceira frase bem mais longa que o limite permitido?"
+    out = text.clip_sentences(t, 70)
+    assert out == "Primeira frase completa aqui. Segunda frase também está completa!"
+    assert "…" not in text.clip_sentences(t, 10) and text.clip_sentences(t, 10).endswith(".")
+    assert text.clip_sentences(t, 10, strict=True) == ""
+    assert text.clip_sentences("sem pontuação final", 50) == "sem pontuação final."
+
+
+def test_dedupe_sentences_and_plural():
+    raw = ("Python é uma linguagem de programação de alto nível. "
+           "Python é uma linguagem de programação de alto nível! "
+           "O interpretador executa o código passo a passo sem compilar antes.")
+    assert len(text.sentences(raw)) == 2
+    assert text.plural(1, "flashcard", "flashcards") == "1 flashcard"
+    assert text.plural(3, "flashcard", "flashcards") == "3 flashcards"
+
+
+def test_study_flashcards_qa_and_plural(env):
+    res = study.study("Python", GATHERED)
+    assert 3 <= len(res["flashcards"]) <= 5
+    qs = dict(res["flashcards"])
+    assert qs["O que é Python?"].endswith(".") and qs["Quem criou Python?"] == "Guido van Rossum"
+    assert qs["Quando Python foi criado?"] == "1991"
+    assert len({a for _, a in res["flashcards"]}) == len(res["flashcards"])
+    out = study.describe({**res, "learned": 1, "flashcards": res["flashcards"][:1]})
+    assert "1 fato no grafo e 1 flashcard." in out
+    assert "…" not in study.describe(res)
+
+
+def test_keywords_prefer_definitions_over_news(env):
+    gathered = dict(GATHERED, news=[{"title": "Mercado de manga sobe", "summary": "Atacado vende abacaxi e banana.", "link": "", "source": "x", "date": ""}] * 3)
+    res = study.study("Python", gathered)
+    assert any(k in res["concepts"][:4] for k in ("linguagem", "programação", "interpretador", "legibilidade"))
+
+
+def test_eco_and_facts_never_truncated_with_ellipsis(env):
+    brain.learn("Python", "é", "uma linguagem " + "muito " * 60 + "longa", "t", 1.0)
+    study.study("Python", GATHERED)
+    res = agents.debate("Python", rounds=3, rng=random.Random(5))
+    assert res["turns"] and all("…" not in t["text"] for t in res["turns"])
+
+
+def test_location_priority_and_api(env, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from topy import context
+    from topy.main import app
+
+    monkeypatch.setattr(context, "reverse", lambda lat, lon: "Recife, Pernambuco")
+    monkeypatch.setattr(context, "geocode", lambda c: {"name": "Sobral, Ceará", "lat": -3.69, "lon": -40.35})
+    c = TestClient(app)
+    assert c.get("/api/location").json()["location"]["source"] == "padrão"
+    r = c.post("/api/location", json={"lat": -8.05, "lon": -34.9}).json()["location"]
+    assert r["name"] == "Recife, Pernambuco" and r["source"] == "gps"
+    ip = c.post("/api/location", json={"lat": -8.05, "lon": -34.9, "name": "Olinda, PE", "source": "ip"}).json()["location"]
+    assert ip["name"] == "Olinda, PE" and ip["source"] == "ip"
+    man = c.post("/api/location", json={"city": "Sobral"}).json()["location"]
+    assert man["source"] == "manual" and man["name"].startswith("Sobral")
+    assert c.post("/api/location", json={"lat": -8, "lon": -35}).json()["location"]["source"] == "manual"
+    assert c.post("/api/location", json={"auto": True}).json()["location"]["source"] == "gps"
+    assert c.post("/api/location", json={}).status_code == 400
+    assert c.post("/api/location", json={"lat": 999, "lon": 0}).status_code == 422
+    context.reset_session()
+    assert "automática" in engine.handle("usar localização automática")["text"] or "detectei" in engine.handle("usar localizacao automatica")["text"]
+
+
+def test_news_without_city_asks_instead_of_searching_coords(env):
+    from topy import context
+
+    context.set_session_location(-3.71, -38.54, "-3.71, -38.54")
+    r = engine.handle("notícias")
+    assert "Não sei sua cidade" in r["text"] and env == []
+
+
+def test_help_categories_for_ui(env):
+    r = engine.handle("ajuda")
+    cats = r["data"]["help"]
+    assert [c["title"] for c in cats] == ["Estudo & Memória", "Clima & Rotina", "Dev & Git", "Sistema"]
+    assert r["text"].startswith("Comandos:") and "limpar ruido" in r["text"]

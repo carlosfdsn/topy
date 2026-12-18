@@ -28,8 +28,7 @@ def briefing_text():
     lines = [context.weather_text(context.weather())]
     news = context.local_news(5)
     if news:
-        city = context.get_location()["name"].split(",")[0]
-        lines.append(f"Notícias locais ({city}):")
+        lines.append(f"Notícias locais ({context.city_name()}):")
         lines += [f"  {i}. {n['title']}" for i, n in enumerate(news, 1)]
     dirty = dirty_repos()
     if dirty:
