@@ -3,6 +3,7 @@ import re
 from . import brain, config, db, research, text
 
 _IS = re.compile(r"^(?P<s>[^,.;:()]{2,60}?)\s+(?P<v>é|foi|são|era)\s+(?P<o>.{8,240})$")
+_ORPHAN_START = re.compile(r"^(?:sendo|pois|alem|mas)\b", re.I)
 _CREATED = re.compile(
     r"\b(?:fundad[oa]|criad[oa]|lançad[oa]|criou|fundou|lançou|desenvolvid[oa])\s+"
     r"(?P<p>em|por|pela|pelo)\s+(?P<o>(?:(?!\s+e\s+\w+(?:ad|id)[oa]s?\b)[^,.;]){3,60})",
@@ -33,6 +34,8 @@ def _who(o):
 def extract_facts(topic, sents):
     out = []
     for s in sents:
+        if _ORPHAN_START.match(s.strip()):
+            continue
         m = _IS.match(s.rstrip(". "))
         if m and _related(m["s"], topic) and len(out) < 3:
             out.append((topic, "é", m["o"].strip()))
@@ -87,12 +90,17 @@ def flashcards(topic, definition, sents, keywords, facts=(), limit=5, minimum=3)
     return cards
 
 
-def study(topic, gathered=None):
+def study(topic, gathered=None, include_news=True):
     topic = text.canon(topic)
     if not topic:
         return {"ok": False, "topic": topic, "error": "tema vazio"}
     feeds = db.get_setting("rss_feeds", config.DEFAULT_FEEDS)
-    data = gathered if gathered is not None else research.gather(topic, feeds)
+    if gathered is not None:
+        data = gathered
+    elif include_news:
+        data = research.gather(topic, feeds)
+    else:
+        data = research.gather(topic, feeds, include_news=False)
     wiki, ddg = data.get("wikipedia"), data.get("duckduckgo")
     rejected = list(data.get("rejected") or [])
     # defesa em profundidade: só aceita resumo cujo artigo realmente trata do tema
@@ -107,7 +115,7 @@ def study(topic, gathered=None):
         if snippet and research.relevant(topic, w.get("title", ""), snippet, head=10**6):
             web.append(dict(w, snippet=snippet))
     web = web[:4]
-    news = research.rank_news(topic, list(data.get("news") or []) + list(data.get("rss") or []), 10)
+    news = research.rank_news(topic, list(data.get("news") or []) + list(data.get("rss") or []), 10) if include_news else []
     pieces, sources = [], []
     if wiki:
         pieces.append(wiki["extract"])
@@ -132,6 +140,11 @@ def study(topic, gathered=None):
         return {"ok": False, "topic": topic, "error": "sem fonte relevante acessível agora" + why, "rejected": rejected}
 
     ref_sents = text.sentences(body)
+    if wiki and wiki.get("extract"):
+        first_paragraph = re.split(r"\n\s*\n", wiki["extract"].strip(), maxsplit=1)[0]
+        wiki_lead = text.sentences(first_paragraph, min_len=12, max_len=500)
+        if wiki_lead:
+            ref_sents = wiki_lead + [s for s in ref_sents if text.norm(s) not in {text.norm(x) for x in wiki_lead}]
     news_sents = text.sentences(news_text, min_len=20)
     all_sents = ref_sents + news_sents
     source_tag = "wikipedia" if wiki else ("duckduckgo" if ddg else ("web" if web else "noticias"))

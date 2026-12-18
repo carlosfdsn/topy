@@ -172,7 +172,7 @@ def test_train_researches_and_agents_use_only_clean_material(env):
     assert calls == ["Python"] and res["studied"] and res["links"][0]["label"] == "pt.wikipedia.org"
     ctx = agents.context("Python")
     assert not [c for c in ctx["concepts"] if text.is_noise(c)] and "interpretador" in ctx["concepts"]
-    assert ctx["headlines"] == ["Python 3.14 traz melhorias de desempenho"]
+    assert ctx["headlines"] == []  # sem conceito do grafo na manchete, ela não entra no debate
     assert res["turns"] and not res.get("empty")
     spoken = " ".join(t["text"] for t in res["turns"])
     for bad in ("Suno", "2026", "novos", "…"):

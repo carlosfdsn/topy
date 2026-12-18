@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from collections import Counter
 
 import numpy as np
 
@@ -28,6 +29,7 @@ NOISE = {
     "lanca", "lancam", "revela", "mostra", "diz", "afirma", "segundo", "apos", "sobe", "cai",
     "hoje", "ontem", "agora", "ganha", "chega", "traz", "quer", "faz", "vai", "deve", "pode",
     "melhor", "melhores", "principal", "principais", "maior", "maiores",
+    "inclusive", "geralmente", "tipicamente", "moderna", "modernas", "topicos", "pratica",
 }
 
 # Veículos/portais: nunca são conceito e são removidos do texto antes de extrair termos.
@@ -69,7 +71,10 @@ def is_noise(term):
         return True
     if OUTLET_TOKENS & set(n.replace("-", " ").split()) or any(p in n for p in OUTLET_PHRASES):
         return True
-    return n in NOISE or all(w in NOISE or w in STOP for w in n.split())
+    tokens = n.split()
+    if any(w.endswith("mente") for w in tokens):
+        return True
+    return n in NOISE or all(w in NOISE or w in STOP or w.endswith("mente") for w in tokens)
 
 
 def strip_outlets(raw, sources=()):
@@ -86,7 +91,15 @@ def words(s):
 
 
 def keywords(s):
-    return [w for w in words(s) if len(w) > 2 and w not in STOP]
+    return [w for w in words(s) if len(w) > 2 and w not in STOP and w not in NOISE and not w.endswith("mente")]
+
+
+def concept_terms(s):
+    """Unigramas e bigramas úteis; bigramas técnicos preservam conceitos compostos."""
+    tokens = keywords(s)
+    terms = list(tokens)
+    terms.extend(f"{a} {b}" for a, b in zip(tokens, tokens[1:]) if not is_noise(f"{a} {b}"))
+    return terms
 
 
 def canon(s):
@@ -112,7 +125,7 @@ def dedupe(sents, threshold=0.75):
         sig = set(keywords(s)) or {norm(s)}
         if any(
             len(sig & o) / len(sig | o) >= threshold
-            or len(sig & o) / max(1, min(len(sig), len(o))) >= 0.8
+            or len(sig & o) / max(1, min(len(sig), len(o))) > 0.70
             for o in sigs
         ):
             continue
@@ -155,8 +168,11 @@ def _end(s):
 
 def original_forms(raw):
     forms = {}
-    for w in re.findall(r"\w+", raw, flags=re.UNICODE):
+    tokens = re.findall(r"\w+", raw, flags=re.UNICODE)
+    for w in tokens:
         forms.setdefault(fold(w), w.lower())
+    for a, b in zip(tokens, tokens[1:]):
+        forms.setdefault(f"{fold(a)} {fold(b)}", f"{a.lower()} {b.lower()}")
     return forms
 
 
@@ -167,7 +183,7 @@ def top_keywords(sents, exclude="", k=8):
         return []
     skip = set(keywords(exclude))
     try:
-        vec = TfidfVectorizer(analyzer=keywords)
+        vec = TfidfVectorizer(analyzer=concept_terms)
         mat = vec.fit_transform(sents)
     except ValueError:
         return []
@@ -175,6 +191,14 @@ def top_keywords(sents, exclude="", k=8):
     scores = scores + np.asarray(mat[:2].sum(axis=0)).ravel()  # termos da(s) frase(s) de definição pesam mais
     terms = vec.get_feature_names_out()
     scores = scores * np.array([1 + min(len(t), 12) / 24 for t in terms])  # termos técnicos (mais longos) primeiro
+    bigram_counts = Counter(
+        term for sentence in sents for term in concept_terms(sentence) if " " in term
+    )
+    scores = scores * np.array([
+        (1.0 + 0.60 * bigram_counts.get(t, 0)) if " " in t and bigram_counts.get(t, 0) >= 2
+        else (0.35 if " " in t else 1.0)
+        for t in terms
+    ])
     forms = original_forms(" ".join(sents))
     out = []
     for i in scores.argsort()[::-1]:

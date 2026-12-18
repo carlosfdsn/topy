@@ -112,6 +112,24 @@ def _build():
     _state["dirty"] = False
 
 
+def closest_help(message):
+    """Retorna o comando de ajuda mais parecido com a entrada usando TF-IDF de caracteres."""
+    examples = [
+        "ajuda", "help", "o que voce sabe fazer", "comandos", "quais sao os comandos",
+        "como te uso", "me ajuda", "o que posso pedir", "menu", "o que voce faz",
+    ]
+    query = text.norm(message)
+    if not query:
+        return "ajuda"
+    try:
+        vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), preprocessor=text.norm)
+        matrix = vec.fit_transform(examples + [query])
+        scores = cosine_similarity(matrix[-1], matrix[:-1]).ravel()
+        return examples[int(scores.argmax())]
+    except ValueError:
+        return "ajuda"
+
+
 def classify(message, threshold=THRESHOLD):
     _build()
     if _state["vec"] is None or not text.norm(message):

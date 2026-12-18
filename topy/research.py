@@ -261,7 +261,7 @@ def rank_news(query, items, limit=3):
     return [i for i in ranked if i["title"] in keep][:limit]
 
 
-def gather(topic, feeds=None):
+def gather(topic, feeds=None, include_news=True):
     rejected = []
     wiki = wikipedia(topic, rejected)
     return {
@@ -269,8 +269,8 @@ def gather(topic, feeds=None):
         "duckduckgo": duckduckgo(topic),
         "web": [] if wiki else web(topic),
         "rejected": rejected,
-        "news": news(topic, 6),
-        "rss": [i for u in (feeds or []) for i in feed(u, topic, 3)],
+        "news": news(topic, 6) if include_news else [],
+        "rss": [i for u in (feeds or []) for i in feed(u, topic, 3)] if include_news else [],
     }
 
 

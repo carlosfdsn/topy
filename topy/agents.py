@@ -1,5 +1,6 @@
 import json
 import random
+import re
 from datetime import datetime
 import string
 
@@ -112,29 +113,39 @@ def context(topic):
         for r in rows
         if (s := text.clip_sentences(text.strip_outlets(brain.fact_sentence(r)), 170, strict=True))
     ]
-    resumo = db.row("SELECT text FROM knowledge WHERE kind='resumo' AND term=? COLLATE NOCASE", (key,))
-    if resumo:  # frases reais do resumo estudado entram como material extra (sem id de aresta)
+    resumo = db.row("SELECT text, source FROM knowledge WHERE kind='resumo' AND term=? COLLATE NOCASE", (key,))
+    # Resumos misturados com notícias não entram no debate; só material local derivado
+    # de fontes de referência, como Wikipedia/DuckDuckGo, é aceito.
+    trusted_summary = resumo and not any(tag in (resumo.get("source") or "").lower() for tag in ("noticia", "notícias", "rss"))
+    if trusted_summary:
         have = [s for _, s in facts]
         for s in text.sentences(resumo["text"], min_len=30, max_len=170):
             s = text.strip_outlets(s)
             if s and not text.is_noise(s) and text.dedupe(have + [s])[-1:] == [s]:
                 facts.append((None, s))
                 have.append(s)
-    heads = [
-        h
-        for h in (
-            text.strip_outlets(r["term"])
-            for r in db.rows(
-                "SELECT term FROM knowledge WHERE kind='manchete' AND text=? ORDER BY id DESC LIMIT 12",
-                (text.norm(key),),
-            )
+    concepts = brain.concepts(key, 10)
+    topic_norm = text.norm(key)
+    heads = []
+    for row in db.rows(
+        "SELECT term FROM knowledge WHERE kind='manchete' AND text=? ORDER BY id DESC LIMIT 30",
+        (topic_norm,),
+    ):
+        headline = text.strip_outlets(row["term"])
+        headline_norm = text.norm(headline)
+        topic_match = bool(re.search(r"(?<!\w)" + re.escape(topic_norm) + r"(?!\w)", headline_norm))
+        concept_match = any(
+            re.search(r"(?<!\w)" + re.escape(text.norm(concept)) + r"(?!\w)", headline_norm)
+            for concept in concepts if text.norm(concept)
         )
-        if len(h) >= 15 and not text.is_noise(h)
-    ][:8]
+        if len(headline) >= 15 and not text.is_noise(headline) and topic_match and concept_match:
+            heads.append(headline)
+        if len(heads) >= 8:
+            break
     return {
         "topic": brain.display(text.norm(key)) if rows else key,
         "facts": facts,
-        "concepts": brain.concepts(key, 10),
+        "concepts": concepts,
         "headlines": heads,
         "def": d[0] if d else "",
         "isa": isa,
@@ -177,7 +188,9 @@ def debate(topic, rounds=2, rng=None):
                 options.append(t)
             if not options:
                 continue
-            t = rng.choice(options)
+            fact_options = [candidate for candidate in options if _slots(candidate) & {"fact", "fact2"}]
+            preferred = fact_options or options
+            t = rng.choice(preferred)
             used_templates.add(t)
             need = _slots(t)
             fill = {"topic": ctx["topic"], "def": ctx["def"], "isa": ctx["isa"]}
@@ -240,17 +253,24 @@ def _mark(topic):
 
 
 def pick_topic():
-    r = db.row(
-        "SELECT term FROM knowledge WHERE kind='resumo' AND term NOT IN (SELECT topic FROM debates) "
-        "ORDER BY id DESC LIMIT 1"
+    """Escolhe primeiro temas com menos debates e, em empate, sem debate recente."""
+    row = db.row(
+        "SELECT k.term FROM knowledge k "
+        "LEFT JOIN (SELECT topic, COUNT(*) AS total, MAX(created_at) AS last_at FROM debates GROUP BY topic) d "
+        "ON lower(d.topic)=lower(k.term) "
+        "WHERE k.kind='resumo' "
+        "ORDER BY COALESCE(d.total,0) ASC, COALESCE(d.last_at,'') ASC, k.id ASC LIMIT 1"
     )
-    if r:
-        return r["term"]
-    r = db.row(
-        "SELECT COALESCE(n.name, e.subject) AS name FROM edges e LEFT JOIN nodes n ON n.norm=e.subject "
-        "GROUP BY e.subject ORDER BY SUM(e.weight) DESC LIMIT 1"
+    if row:
+        return row["term"]
+    row = db.row(
+        "SELECT e.subject FROM edges e "
+        "LEFT JOIN (SELECT topic, COUNT(*) AS total, MAX(created_at) AS last_at FROM debates GROUP BY topic) d "
+        "ON lower(d.topic)=lower(e.subject) "
+        "GROUP BY e.subject "
+        "ORDER BY COALESCE(MAX(d.total),0) ASC, COALESCE(MAX(d.last_at),'') ASC, SUM(e.weight) DESC LIMIT 1"
     )
-    return r["name"] if r else None
+    return row["subject"] if row else None
 
 
 def train(topic=None, rounds=2, rng=None, researcher=None):
@@ -259,10 +279,10 @@ def train(topic=None, rounds=2, rng=None, researcher=None):
         return {"topic": "", "turns": [], "empty": True, "concepts": []}
     ctx = context(topic)
     studied = None
-    # os agentes buscam contexto novo (Wikipedia validada, web, notícias) antes de debater;
+    # os agentes buscam contexto de referência (sem notícias) antes de debater;
     # o mesmo tema só é pesquisado de novo depois de RESEARCH_TTL_H horas, ou se ainda faltar material
     if len(ctx["facts"]) < 3 or not _fresh(topic):
-        studied = (researcher or study.study)(topic)
+        studied = researcher(topic) if researcher else study.study(topic, include_news=False)
         _mark(topic)
     result = debate(topic, rounds, rng)
     result["studied"] = bool(studied and studied.get("ok"))

@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
@@ -44,6 +45,7 @@ def _rx(p):
 
 
 COMMANDS = [
+    ("hora_data", _rx(r"^(?:que\s+horas?\s+sao|qual\s+(?:e\s+)?a\s+hora|que\s+dia\s+e\s+hoje|qual\s+(?:e\s+)?a\s+data(?:\s+de\s+hoje)?)$")),
     ("status_pc", _rx(r"^(?:status\s+do\s+pc|status\s+do\s+computador|diagnostico\s+do\s+pc)$")),
     ("pergunta_aberta", _rx(r"^(?:(?P<t>.+?)\s+vale\s+a\s+pena|como\s+funciona\s+(?P<u>.+?))\s*\??$")),
     ("quem_sou", _rx(r"^(?:quem\s+eu\s+sou|o\s+que\s+voce\s+sabe\s+sobre\s+mim)\s*\??$")),
@@ -83,7 +85,8 @@ COMMANDS = [
         _rx(r"^(?:(?:use|usar|volte\s+para)\s+(?:a\s+)?(?:minha\s+)?localizacao\s+(?:automatica|atual)|localizacao\s+automatica)$"),
     ),
     ("onde_moro", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:moro|resido|vivo)\s*\??$")),
-    ("onde_estou", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:estou|to|tou|fico)(?:\s+agora)?\s*\??$")),
+    ("onde_estou", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:estou|to|tou|fico)(?:\s+(?:agora|atualmente))?$")),
+    ("onde_estou", _rx(r"^(?:aonde\s+eu\s+estou|onde\s+estou\s+atualmente|minha\s+localizacao)$")),
     (
         "onde_estou",
         _rx(r"^(?:qual\s+(?:e\s+)?(?:a\s+)?minha\s+(?:cidade|localizacao)|em\s+que\s+cidade\s+(?:eu\s+)?(?:estou|moro|to))\s*\??$"),
@@ -388,13 +391,20 @@ def h_onde_moro(c):
     loc = context.get_location()
     if loc.get("source") == "manual":
         return Reply(
-            f"Você definiu {loc['name']} como sua cidade, mas isso não confirma necessariamente seu endereço residencial. "
-            "Se quiser, diga: 'aprenda que eu moro em [cidade]'.",
+            f"Como informação provisória, sua cidade definida manualmente é {loc['name']}. Isso não confirma necessariamente sua residência. "
+            "Para registrar ou corrigir onde você mora, diga: 'aprenda que eu moro em <cidade>'.",
+            "onde_moro",
+        )
+    if loc.get("source") in ("gps", "ip") and context.city_name():
+        how = "GPS do navegador" if loc["source"] == "gps" else "IP (localização aproximada)"
+        return Reply(
+            f"Ainda não sei onde você mora com confirmação. Como informação provisória, sua localização atual indica {loc['name']} (obtida pelo {how}); isso não comprova sua residência. "
+            "Para registrar ou corrigir sua residência, diga: 'aprenda que eu moro em <cidade>'.",
             "onde_moro",
         )
     return Reply(
-        "Ainda não sei onde você mora. Sua localização atual por GPS ou IP não comprova sua residência. "
-        "Se quiser compartilhar, diga: 'aprenda que eu moro em [cidade]'.",
+        "Ainda não tenho uma cidade residencial ou localização atual confirmada. A cidade padrão do sistema não é usada como residência. "
+        "Se quiser, diga: 'aprenda que eu moro em <cidade>'.",
         "onde_moro",
     )
 
@@ -644,6 +654,16 @@ def h_onde_estou(c):
     )
 
 
+def h_hora_data(c):
+    now = datetime.now()
+    weekdays = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
+    months = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
+    return Reply(
+        f"Agora são {now:%H:%M}. Hoje é {weekdays[now.weekday()]}, {now.day} de {months[now.month - 1]} de {now.year}.",
+        "hora_data",
+    )
+
+
 def h_briefing_hora(c):
     h, mi = int(c.get("h")), int(c.get("mi") or 0)
     if h > 23 or mi > 59:
@@ -792,6 +812,21 @@ def h_limpar_ruido(c):
     )
 
 
+def _section_sentences(raw, existing, threshold=0.70):
+    """Filtra frases com mais de 70% de sobreposição de palavras com seções anteriores."""
+    kept = []
+    signatures = [set(text.keywords(sentence)) for sentence in existing if sentence]
+    for sentence in text.sentences(raw, min_len=12, max_len=500):
+        sig = set(text.keywords(sentence))
+        if not sig:
+            continue
+        if any(len(sig & old) / max(1, min(len(sig), len(old))) > threshold for old in signatures if old):
+            continue
+        kept.append(sentence)
+        signatures.append(sig)
+    return kept
+
+
 def h_definir(c):
     term = strip_article(c.get("t"))
     key = text.norm(term)
@@ -832,17 +867,17 @@ def h_definir(c):
             row = db.row("SELECT text FROM knowledge WHERE kind='resumo' AND term=? COLLATE NOCASE", (term,))
             summary = text.dedupe_text(row["text"]) if row else ""
         facts = [f for f in brain.facts(term, limit=8, exclude_relations=("relaciona-se com",)) if f.get("source") == "usuario"]
-        graph = text.dedupe_text(" ".join(brain.fact_sentence(f) for f in facts))
+        graph = " ".join(brain.fact_sentence(f) for f in facts)
         lines = [definition]
-        if summary and text.norm(summary) != text.norm(definition):
-            base_parts = text.sentences(definition, min_len=20, max_len=400)
-            summary_parts = text.sentences(summary, min_len=20, max_len=400)
-            merged_parts = text.dedupe(base_parts + summary_parts)
-            extra = text.dedupe_text(" ".join(merged_parts[len(base_parts):]))
-            if extra:
-                lines.extend(["\nExplicação complementar", extra])
-        if graph and text.norm(graph) != text.norm(definition):
-            lines.extend(["\nO que tenho registrado", graph])
+        used = text.sentences(definition, min_len=12, max_len=500)
+        extra_parts = _section_sentences(summary, used)
+        if extra_parts:
+            extra = " ".join(extra_parts)
+            lines.extend(["\nExplicação complementar", extra])
+            used.extend(extra_parts)
+        graph_parts = _section_sentences(graph, used)
+        if graph_parts:
+            lines.extend(["\nO que tenho registrado", " ".join(graph_parts)])
         sources = (studied or {}).get("links", []) + edge_links(d[1])
         if sources:
             lines.append("\nFontes")
@@ -1024,8 +1059,10 @@ def fallback(msg):
     normalized = text.norm(msg)
     question_starts = ("como ", "qual ", "quais ", "quem ", "onde ", "aonde ", "por que ", "porque ", "o que ", "oq ", "explique ", "descreva ", "qual a diferenca")
     if normalized.endswith("?") or normalized.startswith(question_starts):
+        suggestion = classifier.closest_help(msg)
         return Reply(
             "Não consegui identificar exatamente o que você quer saber. Pode reformular ou dar um pouco mais de contexto? "
+            "Se você queria ver os comandos disponíveis, tente '" + suggestion + "'. "
             "Prefiro pedir esclarecimento a montar uma resposta com relações do grafo que talvez não tenham relação com sua pergunta.",
             "esclarecimento",
         )
@@ -1036,10 +1073,19 @@ def fallback(msg):
     return variant("desconhecido")
 
 
+def normalize_route_input(message):
+    """Normaliza antes de qualquer roteamento: minúsculas, sem acentos e pontuação."""
+    folded = text.fold(message or "").lower()
+    # Substitui pontuação por espaços sem alterar posições: os grupos do regex
+    # continuam apontando para os mesmos trechos da mensagem original.
+    folded = re.sub(r"[^a-z0-9\s]", " ", folded)
+    return folded.strip()
+
+
 def route(msg):
     if not msg:
         return variant("vazio")
-    f = text.fold(msg)
+    f = normalize_route_input(msg)
     result = understanding.calculate(msg)
     if result is not None:
         return Reply(f"Você terá {result}.", "calculo")
@@ -1048,14 +1094,14 @@ def route(msg):
             return confirm(None, True)
         if NO.match(f):
             return confirm(None, False)
-    contextual = h_followup(msg)
+    contextual = h_followup(f)
     if contextual:
         return contextual
     for name, rx in COMMANDS:
         m = rx.match(f)
         if m and name in HANDLERS:
             return HANDLERS[name](Cmd(msg, m))
-    cls = classifier.classify(msg)
+    cls = classifier.classify(f)
     if cls and cls["score"] < 0.85 and (wants_news(msg) or has_news_word(msg)):
         cls = None
     if cls:
