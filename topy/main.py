@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import agents, brain, config, context, db, engine, paths, replies, routines
+from . import agents, brain, config, context, db, engine, history, paths, replies, routines
 
 
 @asynccontextmanager
@@ -58,6 +58,10 @@ class ClipboardIn(BaseModel):
     text: str = Field(default="", max_length=100000)
 
 
+class ConversationIn(BaseModel):
+    id: int
+
+
 class TrainIn(BaseModel):
     topic: str = Field(default="", max_length=200)
 
@@ -78,7 +82,39 @@ def favicon():
 
 @app.post("/api/chat")
 def chat(body: ChatIn):
-    return engine.handle(body.message)
+    reply = engine.handle(body.message)
+    history.record(body.message, reply)
+    return reply
+
+
+@app.get("/api/chat/history")
+def chat_history():
+    return {"conversation_id": history.current_id(), "messages": history.messages()}
+
+
+@app.get("/api/conversations")
+def conversations():
+    return {"items": history.conversations(), "current": history.current_id()}
+
+
+@app.post("/api/conversations/new")
+def conversation_new():
+    """Limpar conversa: a atual fica guardada no histórico e começa uma vazia."""
+    return {"conversation_id": history.new()}
+
+
+@app.post("/api/conversations/open")
+def conversation_open(body: ConversationIn):
+    if history.open_(body.id) is None:
+        raise HTTPException(404, "conversa não encontrada")
+    return {"conversation_id": body.id, "messages": history.messages(body.id)}
+
+
+@app.post("/api/conversations/delete")
+def conversation_delete(body: ConversationIn):
+    if not history.delete(body.id):
+        raise HTTPException(404, "conversa não encontrada")
+    return {"ok": True}
 
 
 @app.post("/api/feedback")
@@ -90,18 +126,22 @@ def feedback(body: FeedbackIn):
 
 @app.post("/api/confirm")
 def confirm(body: ConfirmIn):
-    return engine.handle_confirm(body.token, body.accept)
+    reply = engine.handle_confirm(body.token, body.accept)
+    history.record("", reply)
+    return reply
 
 
 @app.post("/api/clipboard")
 def clipboard_read(body: ClipboardIn):
-    return engine.handle_clipboard(body.text)
+    reply = engine.handle_clipboard(body.text)
+    history.record("📋 ler clipboard", reply)
+    return reply
 
 
 @app.post("/api/train")
 def train(body: TrainIn):
     result = agents.train(body.topic or None)
-    return {"text": agents.render(result), "debate": result}
+    return {"text": agents.render(result), "debate": result, "sources": result.get("links", [])}
 
 
 @app.get("/api/knowledge")
@@ -161,7 +201,10 @@ def notes():
 
 @app.get("/api/notifications")
 def notifications():
-    return {"items": routines.pending_notifications()}
+    items = routines.pending_notifications()
+    for n in items:
+        history.add("assistant", f"{n['title']}\n{n['body']}")
+    return {"items": items}
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

@@ -1,8 +1,9 @@
 import json
 import random
+from datetime import datetime
 import string
 
-from . import brain, db, study, text
+from . import brain, config, db, study, text
 
 PERSONAS = [
     {
@@ -91,19 +92,35 @@ def context(topic):
             isa = text.clip_sentences(r["object"].rstrip(".") + ".", 140, strict=True)
             if isa:
                 break
-    heads = db.rows(
-        "SELECT term FROM knowledge WHERE kind='manchete' AND text=? ORDER BY id DESC LIMIT 8",
-        (text.norm(key),),
-    )
+    facts = [
+        (r["id"], s)
+        for r in rows
+        if (s := text.clip_sentences(text.strip_outlets(brain.fact_sentence(r)), 170, strict=True))
+    ]
+    resumo = db.row("SELECT text FROM knowledge WHERE kind='resumo' AND term=? COLLATE NOCASE", (key,))
+    if resumo:  # frases reais do resumo estudado entram como material extra (sem id de aresta)
+        have = [s for _, s in facts]
+        for s in text.sentences(resumo["text"], min_len=30, max_len=170):
+            s = text.strip_outlets(s)
+            if s and not text.is_noise(s) and text.dedupe(have + [s])[-1:] == [s]:
+                facts.append((None, s))
+                have.append(s)
+    heads = [
+        h
+        for h in (
+            text.strip_outlets(r["term"])
+            for r in db.rows(
+                "SELECT term FROM knowledge WHERE kind='manchete' AND text=? ORDER BY id DESC LIMIT 12",
+                (text.norm(key),),
+            )
+        )
+        if len(h) >= 15 and not text.is_noise(h)
+    ][:8]
     return {
         "topic": brain.display(text.norm(key)) if rows else key,
-        "facts": [
-            (r["id"], s)
-            for r in rows
-            if (s := text.clip_sentences(brain.fact_sentence(r), 170, strict=True))
-        ],
+        "facts": facts,
         "concepts": brain.concepts(key, 10),
-        "headlines": [h["term"] for h in heads],
+        "headlines": heads,
         "def": d[0] if d else "",
         "isa": isa,
     }
@@ -154,7 +171,8 @@ def debate(topic, rounds=2, rng=None):
             for slot in ("fact", "fact2"):
                 if slot in need:
                     eid, s = facts.pop()
-                    used_edges.append(eid)
+                    if eid is not None:
+                        used_edges.append(eid)
                     fill[slot] = s
             for slot in ("concept", "concept2"):
                 if slot in need:
@@ -170,7 +188,8 @@ def debate(topic, rounds=2, rng=None):
     if used_edges:
         brain.adjust(used_edges, 0.2)
     for c in used_concepts:
-        db.save_knowledge("conceito", c, f"Debatido junto de {ctx['topic']}.", "debate")
+        if not text.is_noise(c):
+            db.save_knowledge("conceito", c, f"Debatido junto de {ctx['topic']}.", "debate")
     result = {
         "topic": ctx["topic"],
         "turns": turns,
@@ -182,6 +201,23 @@ def debate(topic, rounds=2, rng=None):
         (ctx["topic"], json.dumps(result, ensure_ascii=False), db.stamp()),
     )
     return result
+
+
+RESEARCH_TTL_H = 6
+
+
+def _fresh(topic):
+    when = (db.get_setting("agent_research", {}) or {}).get(text.norm(topic))
+    try:
+        return bool(when) and (config.now() - datetime.fromisoformat(when)).total_seconds() < RESEARCH_TTL_H * 3600
+    except ValueError:
+        return False
+
+
+def _mark(topic):
+    done = db.get_setting("agent_research", {}) or {}
+    done[text.norm(topic)] = db.stamp()
+    db.set_setting("agent_research", done)
 
 
 def pick_topic():
@@ -204,10 +240,14 @@ def train(topic=None, rounds=2, rng=None, researcher=None):
         return {"topic": "", "turns": [], "empty": True, "concepts": []}
     ctx = context(topic)
     studied = None
-    if len(ctx["facts"]) < 3:
+    # os agentes buscam contexto novo (Wikipedia validada, web, notícias) antes de debater;
+    # o mesmo tema só é pesquisado de novo depois de RESEARCH_TTL_H horas, ou se ainda faltar material
+    if len(ctx["facts"]) < 3 or not _fresh(topic):
         studied = (researcher or study.study)(topic)
+        _mark(topic)
     result = debate(topic, rounds, rng)
     result["studied"] = bool(studied and studied.get("ok"))
+    result["links"] = (studied or {}).get("links", []) if studied else []
     return result
 
 

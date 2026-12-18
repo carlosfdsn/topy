@@ -94,32 +94,52 @@ def study(topic, gathered=None):
     feeds = db.get_setting("rss_feeds", config.DEFAULT_FEEDS)
     data = gathered if gathered is not None else research.gather(topic, feeds)
     wiki, ddg = data.get("wikipedia"), data.get("duckduckgo")
-    news = list(data.get("news") or []) + list(data.get("rss") or [])
+    rejected = list(data.get("rejected") or [])
+    # defesa em profundidade: só aceita resumo cujo artigo realmente trata do tema
+    if wiki and not research.relevant(topic, wiki.get("title", ""), wiki.get("extract", "")):
+        rejected.append(wiki.get("title", ""))
+        wiki = None
+    if ddg and not (ddg.get("abstract") and research.relevant(topic, ddg.get("heading", ""), ddg["abstract"])):
+        ddg = None
+    web = [
+        w for w in (data.get("web") or [])
+        if research.relevant(topic, w.get("title", ""), w.get("snippet", ""), head=10**6)
+    ][:4]
+    news = research.rank_news(topic, list(data.get("news") or []) + list(data.get("rss") or []), 10)
     pieces, sources = [], []
     if wiki:
         pieces.append(wiki["extract"])
         sources.append("wikipedia")
-    if ddg and ddg.get("abstract"):
+    if ddg:
         pieces.append(ddg["abstract"])
         sources.append("duckduckgo")
+    if web and not wiki:  # trechos da web só entram quando a Wikipedia não bateu com o tema
+        pieces.append(" ".join(w["snippet"].rstrip(".") + "." for w in web))
+        sources.append("web")
+    outlets = {n["source"] for n in news if n.get("source")}
     news_text = ". ".join(
-        (n["title"].rstrip(".") + ". " + n["summary"]).strip() for n in news if n.get("title")
+        (text.strip_outlets(n["title"], outlets).rstrip(".") + ". " + text.strip_outlets(n.get("summary", ""), outlets)).strip()
+        for n in news
+        if n.get("title")
     )
     if news:
         sources.append(f"{len(news)} notícias")
     body = " ".join(pieces)
     if not body and not news_text:
-        return {"ok": False, "topic": topic, "error": "sem fontes acessíveis agora"}
+        why = f" (a Wikipedia só trouxe '{rejected[0]}', que não trata de '{topic}')" if rejected else ""
+        return {"ok": False, "topic": topic, "error": "sem fonte relevante acessível agora" + why, "rejected": rejected}
 
     ref_sents = text.sentences(body)
     news_sents = text.sentences(news_text, min_len=20)
     all_sents = ref_sents + news_sents
-    source_tag = "wikipedia" if wiki else ("duckduckgo" if ddg else "noticias")
+    source_tag = "wikipedia" if wiki else ("duckduckgo" if ddg else ("web" if web else "noticias"))
 
     definition = ""
     learned = 0
     if ref_sents:
-        first = ref_sents[0]
+        # sem Wikipedia, a definição é o 1º trecho que realmente cita o tema
+        first = next((s for s in ref_sents if research.relevant(topic, "", s, head=10**6)), ref_sents[0])
+        ref_sents = [first] + [s for s in ref_sents if s is not first]
         m = _IS.match(first.rstrip(". "))
         if m and _related(m["s"], topic):
             definition = f"{topic} é {m['o'].strip()}."
@@ -161,6 +181,8 @@ def study(topic, gathered=None):
         links.append({"label": "pt.wikipedia.org", "url": wiki.get("url") or research.wiki_url(wiki["title"]), "title": wiki["title"]})
     if ddg and ddg.get("url"):
         links.append({"label": "duckduckgo.com", "url": ddg["url"], "title": ddg.get("heading", topic)})
+    for w in web[:3]:
+        links.append({"label": w["domain"], "url": w["url"], "title": w["title"]})
     for n in news[:3]:
         if n.get("link"):
             links.append({"label": n.get("source") or "notícia", "url": n["link"], "title": n.get("title", "")})
@@ -175,6 +197,7 @@ def study(topic, gathered=None):
         "concepts": kws,
         "learned": learned,
         "sources": sources,
+        "rejected": rejected,
     }
 
 
@@ -189,6 +212,11 @@ def describe(result):
         f"Registrei {text.plural(result['learned'], 'fato', 'fatos')} no grafo e "
         f"{text.plural(len(result['flashcards']), 'flashcard', 'flashcards')}."
     )
+    if result.get("rejected") and "wikipedia" not in result["sources"]:
+        lines.append(
+            f"Obs.: a Wikipedia só trouxe '{result['rejected'][0]}', que não trata de '{result['topic']}'; "
+            "usei outras fontes."
+        )
     return "\n".join(lines)
 
 

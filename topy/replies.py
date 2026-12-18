@@ -26,6 +26,7 @@ HELP_CATEGORIES = [
         "items": [
             {"cmd": "clima", "desc": "tempo agora no seu local"},
             {"cmd": "minha cidade é <cidade>", "desc": "define a cidade manualmente"},
+            {"cmd": "onde estou?", "desc": "diz sua localização atual"},
             {"cmd": "usar localizacao automatica", "desc": "volta a usar GPS/IP"},
             {"cmd": "briefing", "desc": "clima, notícias locais, repos e lembretes"},
             {"cmd": "anote que <texto>", "desc": "salva uma nota"},

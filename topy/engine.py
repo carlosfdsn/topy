@@ -74,6 +74,11 @@ COMMANDS = [
         "localizacao_auto",
         _rx(r"^(?:(?:use|usar|volte\s+para)\s+(?:a\s+)?(?:minha\s+)?localizacao\s+(?:automatica|atual)|localizacao\s+automatica)$"),
     ),
+    ("onde_estou", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:moro|estou|to|tou|vivo|fico|resido)\s*\??$")),
+    (
+        "onde_estou",
+        _rx(r"^(?:qual\s+(?:e\s+)?(?:a\s+)?minha\s+(?:cidade|localizacao)|em\s+que\s+cidade\s+(?:eu\s+)?(?:estou|moro|to))\s*\??$"),
+    ),
     ("briefing_hora", _rx(r"^briefing\s+(?:as\s+)?(?P<h>\d{1,2})(?:[:h](?P<mi>\d{2}))?h?$")),
     ("clima", _rx(r"^clima(?:\s+(?:em|de|para|na|no)\s+(?P<t>.+))?$")),
     ("clima", _rx(r"^(?:previsao(?:\s+do\s+tempo)?|tempo)(?:\s+(?:em|para|na|no)\s+(?P<t>.+))?$")),
@@ -264,22 +269,29 @@ def h_treinar(c):
     t = c.get("t")
     topic = clip_topic(t) if t and text.norm(t) != "os agentes" else None
     result = agents.train(topic or None)
-    return Reply(agents.render(result), "treinar", data={"debate": result})
+    return Reply(agents.render(result), "treinar", data={"debate": result}, sources=result.get("links", []))
 
 
 def news_reply(query, intent="pesquisar"):
-    items = research.news(query, 6)
+    items = research.news(query, 8)
     if not items:
         return Reply(f"Não achei notícias sobre '{query}' agora (ou estou sem internet).", intent)
-    for n in items:
+    for n in items[:6]:
         db.save_knowledge("manchete", n["title"], text.norm(query), n.get("source") or "news")
-    top, shown = items[0], items[:5]
-    body = top["title"].rstrip(".") + ("." if not top["title"].rstrip().endswith(("!", "?")) else "")
-    more = len(shown) - 1
-    if more:
-        body += f" Mais {more} {'manchete' if more == 1 else 'manchetes'} nos links."
+    top = research.rank_news(query, items, 3)
+    shown = research.rank_news(query, items, 5)
+    lines = []
+    d = brain.define(query)  # resumo curto: o que já sei do tema (ou o resumo da 1ª notícia, se distinto)
+    if d:
+        lines.append(text.clip_sentences(d[0], 220))
+    else:
+        outlets = {n["source"] for n in top if n["source"]}
+        lead = text.strip_outlets(top[0].get("summary", ""), outlets)
+        if lead and text.dedupe([top[0]["title"], lead]) == [top[0]["title"], lead]:
+            lines.append(text.clip_sentences(lead, 220))
+    lines += [f"• {n['title'].rstrip('.')}" + (f" — {n['source']}" if n["source"] else "") for n in top]
     links = [link(n["source"] or domain(n["link"]), n["link"], n["title"]) for n in shown]
-    return Reply(body, intent, data={"news": shown}, sources=[x for x in links if x])
+    return Reply("\n".join(lines), intent, data={"news": shown}, sources=[x for x in links if x])
 
 
 def h_pesquisar(c):
@@ -354,6 +366,42 @@ def h_localizacao_auto(c):
             "localizacao",
         )
     return Reply(f"Usando sua localização automática: {loc['name']}.", "localizacao")
+
+
+HOME_FACT = re.compile(r"\b(?:moro|moramos|resido|mora|minha\s+(?:cidade|casa))\b", re.I)
+
+
+def home_fact():
+    """Fato que o usuário ensinou à mão sobre onde mora (ex.: 'aprenda que eu moro em Recife')."""
+    for r in db.rows(
+        "SELECT object FROM edges WHERE subject='usuario' AND relation='ensinou' ORDER BY updated_at DESC, id DESC"
+    ):
+        if HOME_FACT.search(r["object"]):
+            return r["object"]
+    return None
+
+
+def h_onde_estou(c):
+    loc = context.get_location()
+    if loc["source"] == "manual":
+        return Reply(f"Você me disse que sua cidade é {loc['name']}.", "localizacao")
+    home = home_fact()
+    if home:
+        return Reply(f"Pelo que você me ensinou: {text.clip(home, 160).rstrip('.')}.", "localizacao")
+    if loc["source"] in ("gps", "ip"):
+        if not context.city_name():
+            return Reply(
+                f"Detectei sua posição ({loc['name']}), mas não consegui descobrir o nome da cidade. "
+                "Diga 'minha cidade é <cidade>'.",
+                "localizacao",
+            )
+        how = "pelo GPS do navegador" if loc["source"] == "gps" else "pelo seu IP (aproximado)"
+        return Reply(f"Pela sua localização atual, você está em {loc['name']} ({how}).", "localizacao")
+    return Reply(
+        "Ainda não sei onde você está. Permita a localização no navegador ou diga 'minha cidade é <cidade>'. "
+        f"Por enquanto uso {loc['name']} como padrão.",
+        "localizacao",
+    )
 
 
 def h_briefing_hora(c):

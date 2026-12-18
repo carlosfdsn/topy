@@ -21,7 +21,36 @@ NOISE = {
     "numero", "escola", "regional", "caso", "coisa", "coisas", "porta", "parte", "forma",
     "vez", "vezes", "ano", "anos", "dia", "dias", "pessoa", "pessoas", "lugar", "maneira",
     "exemplo", "geral", "grande", "pequeno", "novo", "nova", "outro", "outra",
+    # verbos/adjetivos genéricos de manchete e palavras vazias de notícia
+    "anuncia", "anunciam", "anunciou", "descubra", "saiba", "veja", "confira", "entenda",
+    "novos", "novas", "divulga", "divulgam", "divulgou", "inteligente", "inteligentes",
+    "valor", "milhao", "milhoes", "bilhao", "bilhoes", "mil", "reais", "dolares",
+    "lanca", "lancam", "revela", "mostra", "diz", "afirma", "segundo", "apos", "sobe", "cai",
+    "hoje", "ontem", "agora", "ganha", "chega", "traz", "quer", "faz", "vai", "deve", "pode",
+    "melhor", "melhores", "principal", "principais", "maior", "maiores",
 }
+
+# Veículos/portais: nunca são conceito e são removidos do texto antes de extrair termos.
+OUTLET_NAMES = [
+    "Suno - Investimentos Inteligentes", "Suno Notícias", "Suno Research", "Suno",
+    "Clube FII News", "Clube FII", "InfoMoney", "Money Times", "Valor Econômico", "Valor Investe",
+    "Seu Dinheiro", "Tecnoblog", "Canaltech", "TecMundo", "Olhar Digital", "CNN Brasil",
+    "BBC News Brasil", "Folha de S.Paulo", "Gazeta do Povo", "Estadão", "UOL", "G1",
+    "Investing.com", "Brazil Journal", "Mais Retorno", "Einvestidor", "Poder360", "Jovem Pan",
+    "Metrópoles", "IstoÉ Dinheiro", "Agência Brasil", "Notícias ao Minuto",
+]
+OUTLET_TOKENS = {
+    "suno", "infomoney", "tecnoblog", "canaltech", "tecmundo", "uol", "g1", "estadao",
+    "poder360", "metropoles", "einvestidor",
+}
+OUTLET_PHRASES = (
+    "clube fii", "money times", "valor economico", "valor investe", "seu dinheiro", "olhar digital",
+    "cnn brasil", "bbc news", "gazeta do povo", "investing.com", "brazil journal", "mais retorno",
+    "jovem pan", "istoe dinheiro", "agencia brasil", "noticias ao minuto", "folha de s",
+)
+_OUTLET_RX = re.compile(
+    r"(?i)(?<![\w.])(?:" + "|".join(re.escape(n) for n in sorted(OUTLET_NAMES, key=len, reverse=True)) + r")(?![\w])"
+)
 _NUMERIC = re.compile(r"^[\d\s.,/:%$€-]+$")
 
 
@@ -38,7 +67,18 @@ def is_noise(term):
     n = norm(term or "").strip("?!.,;:\"'")
     if not n or _NUMERIC.match(n):
         return True
+    if OUTLET_TOKENS & set(n.replace("-", " ").split()) or any(p in n for p in OUTLET_PHRASES):
+        return True
     return n in NOISE or all(w in NOISE or w in STOP for w in n.split())
+
+
+def strip_outlets(raw, sources=()):
+    """Tira nomes de veículos de um texto de notícia (conhecidos + os das fontes recebidas)."""
+    s = _OUTLET_RX.sub(" ", raw or "")
+    for name in sorted({x.strip() for x in sources if x and x.strip()}, key=len, reverse=True):
+        s = re.sub(r"(?i)\s*[-–|:]?\s*" + re.escape(name) + r"\s*$", "", s.strip())
+    s = re.sub(r"\s+[-–|:]\s*(?=[-–|:.]|$)", " ", s)  # sobras de separador ("Título - ")
+    return re.sub(r"\s+", " ", s).strip(" -–|:")
 
 
 def words(s):

@@ -1,7 +1,8 @@
 import html
+import math
 import re
 import xml.etree.ElementTree as ET
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
@@ -27,7 +28,31 @@ def _strip_html(s):
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", s or "")).split())
 
 
-def wikipedia(topic):
+def topic_tokens(topic):
+    return [w for w in text.words(topic) if w not in text.STOP and len(w) >= 2]
+
+
+def _hit(token, word):
+    stem = token[:-1] if len(token) > 3 and token.endswith("s") else token
+    if len(stem) <= 3:  # siglas curtas (api, ia, go): só palavra inteira ou plural
+        return word in (stem, stem + "s")
+    return word.startswith(stem[:5])
+
+
+def relevant(topic, title, extract, head=200):
+    """O tema precisa aparecer no título ou nos primeiros `head` caracteres (todos os termos
+    de temas curtos; ao menos ~2/3 nos longos). Evita FastAPI -> Python, segurança de APIs -> API."""
+    toks = topic_tokens(topic)
+    if not toks:
+        return True
+    words = text.words(f"{title} {(extract or '')[:head]}")
+    hits = sum(any(_hit(t, w) for w in words) for t in toks)
+    return hits >= (len(toks) if len(toks) <= 2 else max(2, math.ceil(len(toks) * 0.67)))
+
+
+def wikipedia(topic, rejected=None):
+    """Melhor artigo da Wikipedia (pt) que realmente trata do tema; None se nenhum servir.
+    Títulos descartados vão para `rejected` (se for uma lista)."""
     try:
         r = _get(
             "https://pt.wikipedia.org/w/api.php",
@@ -35,26 +60,29 @@ def wikipedia(topic):
                 "action": "query",
                 "generator": "search",
                 "gsrsearch": topic,
-                "gsrlimit": 1,
+                "gsrlimit": 5,
                 "prop": "extracts|info",
                 "exintro": 1,
                 "explaintext": 1,
-                "exlimit": 1,
+                "exlimit": 5,
                 "inprop": "url",
                 "redirects": 1,
                 "format": "json",
             },
         )
         pages = (r.json().get("query") or {}).get("pages") or {}
-        if not pages:
-            return None
-        page = next(iter(pages.values()))
-        extract = page.get("extract") or ""
-        if not extract.strip():
-            return None
-        return {"title": page.get("title", topic), "extract": extract, "url": page.get("fullurl", "")}
     except Exception:
         return None
+    for page in sorted(pages.values(), key=lambda p: p.get("index", 99)):
+        extract = page.get("extract") or ""
+        title = page.get("title", topic)
+        if not extract.strip():
+            continue
+        if relevant(topic, title, extract):
+            return {"title": title, "extract": extract, "url": page.get("fullurl", "")}
+        if rejected is not None and title not in rejected:
+            rejected.append(title)
+    return None
 
 
 def duckduckgo(topic):
@@ -65,6 +93,8 @@ def duckduckgo(topic):
         )
         d = r.json()
         abstract = d.get("AbstractText") or ""
+        if abstract and not relevant(topic, d.get("Heading", ""), abstract):
+            abstract = ""
         related = [t["Text"] for t in d.get("RelatedTopics", []) if isinstance(t, dict) and t.get("Text")]
         if not abstract and not related:
             return None
@@ -124,10 +154,110 @@ def feed(url, topic=None, limit=6):
     return items[:limit]
 
 
+OFFICIAL_HINTS = (
+    "docs.", "developer.", "developers.", "readthedocs", "github.com", "gitlab.com", "wikipedia.org",
+    "owasp.org", ".gov", ".edu", "mozilla.org", "python.org", "microsoft.com", "kubernetes.io",
+    "w3.org", "ietf.org", "rfc-editor.org", "arxiv.org", "ibm.com", "aws.amazon.com",
+    "cloud.google.com", "oracle.com", "redhat.com", "stackoverflow.com",
+)
+LOW_QUALITY = ("pinterest", "quora", "facebook", "instagram", "tiktok", "twitter.com", "x.com", "reddit.com")
+
+
+def source_score(topic, domain):
+    """Fontes técnicas/oficiais primeiro: docs, órgãos, e sites cujo domínio leva o nome do tema."""
+    d = (domain or "").lower()
+    score = 0
+    if any(h in d for h in OFFICIAL_HINTS):
+        score += 2
+    squashed = re.sub(r"[^a-z0-9]", "", d)
+    if any(len(t) >= 3 and t in squashed for t in topic_tokens(topic)):
+        score += 3
+    if any(l in d for l in LOW_QUALITY):
+        score -= 3
+    return score
+
+
+def rank_web(topic, items, limit=4):
+    """Filtra snippets que não falam do tema e ordena por qualidade da fonte (máx. 2 por domínio)."""
+    scored = []
+    for pos, i in enumerate(items):
+        if not relevant(topic, i.get("title", ""), i.get("snippet", ""), head=10**6):
+            continue
+        scored.append((-source_score(topic, i.get("domain", "")), pos, i))
+    out, per = [], {}
+    for _, _, i in sorted(scored, key=lambda t: (t[0], t[1])):
+        if per.get(i["domain"], 0) >= 2:
+            continue
+        per[i["domain"]] = per.get(i["domain"], 0) + 1
+        out.append(i)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _result_url(href):
+    href = html.unescape(href or "")
+    if href.startswith("//"):
+        href = "https:" + href
+    q = parse_qs(urlparse(href).query)
+    url = q.get("uddg", [href])[0]
+    return url if urlparse(url).scheme in ("http", "https") else ""
+
+
+def parse_web(markup):
+    out = []
+    for block in re.split(r'<div[^>]+class="[^"]*\bresult\b[^"]*"', markup or "")[1:]:
+        a = re.search(r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*>(.*?)</a>', block, re.S)
+        tag = re.search(r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*>', block)
+        sn = re.search(r'<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>', block, re.S)
+        href = re.search(r'href="([^"]+)"', tag.group(0)) if tag else None
+        if not (a and href and sn):
+            continue
+        url = _result_url(href.group(1))
+        if url:
+            out.append(
+                {
+                    "title": _strip_html(a.group(1)),
+                    "snippet": _strip_html(sn.group(1)),
+                    "url": url,
+                    "domain": (urlparse(url).hostname or "").removeprefix("www."),
+                }
+            )
+    return out
+
+
+def web(topic, limit=4):
+    try:
+        r = _get("https://html.duckduckgo.com/html/", {"q": topic, "kl": "br-pt"})
+        return rank_web(topic, parse_web(r.text), limit)
+    except Exception:
+        return []
+
+
+def rank_news(query, items, limit=3):
+    """Manchetes mais relevantes pro termo (título pesa mais), sem repetidas."""
+    toks = topic_tokens(query)
+
+    def score(i):
+        t, s = text.words(i.get("title", "")), text.words(i.get("summary", ""))
+        return sum(2 for k in toks if any(_hit(k, w) for w in t)) + sum(1 for k in toks if any(_hit(k, w) for w in s))
+
+    ranked = sorted(enumerate(items), key=lambda p: (-score(p[1]), p[0]))
+    ranked = [i for _, i in ranked]
+    if any(score(i) > 0 for i in ranked):
+        ranked = [i for i in ranked if score(i) > 0]
+    keep = set(text.dedupe([i["title"] for i in ranked]))
+    return [i for i in ranked if i["title"] in keep][:limit]
+
+
 def gather(topic, feeds=None):
+    rejected = []
+    wiki = wikipedia(topic, rejected)
     return {
-        "wikipedia": wikipedia(topic),
+        "wikipedia": wiki,
         "duckduckgo": duckduckgo(topic),
+        "web": [] if wiki else web(topic),
+        "rejected": rejected,
         "news": news(topic, 6),
         "rss": [i for u in (feeds or []) for i in feed(u, topic, 3)],
     }

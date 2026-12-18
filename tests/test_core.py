@@ -196,7 +196,7 @@ def test_direct_replies_and_sources(env):
     d = engine.handle("o que é python")
     assert d["text"].startswith("Python é") and d["sources"][0]["url"].endswith("/wiki/Python")
     n = engine.handle("pesquise bitcoin")
-    assert n["text"].startswith("Manchete sobre bitcoin") and "Notícias sobre" not in n["text"]
+    assert n["text"].startswith("• Manchete sobre bitcoin — Teste") and "Notícias sobre" not in n["text"]
     assert all(s["url"].startswith(("http://", "https://")) for s in n["sources"])
     assert engine.link("x", "javascript:alert(1)") is None
     assert not engine.handle("ajuda")["text"].startswith("Eu sou")
