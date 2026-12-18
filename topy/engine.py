@@ -13,6 +13,8 @@ from . import (
     context,
     db,
     gittool,
+    history,
+    understanding,
     paths,
     pending,
     replies,
@@ -81,7 +83,7 @@ COMMANDS = [
         _rx(r"^(?:(?:use|usar|volte\s+para)\s+(?:a\s+)?(?:minha\s+)?localizacao\s+(?:automatica|atual)|localizacao\s+automatica)$"),
     ),
     ("onde_moro", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:moro|resido|vivo)\s*\??$")),
-    ("onde_estou", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:estou|to|tou|fico)\s*\??$")),
+    ("onde_estou", _rx(r"^(?:aonde|onde)\s+(?:eu\s+)?(?:estou|to|tou|fico)(?:\s+agora)?\s*\??$")),
     (
         "onde_estou",
         _rx(r"^(?:qual\s+(?:e\s+)?(?:a\s+)?minha\s+(?:cidade|localizacao)|em\s+que\s+cidade\s+(?:eu\s+)?(?:estou|moro|to))\s*\??$"),
@@ -280,8 +282,6 @@ def h_quem_sou(c):
         lines.append("Ainda não tenho fatos pessoais salvos.")
     if location:
         lines.append(location)
-    elif loc.get("name"):
-        lines.append(f"Localização disponível: {loc['name']} (padrão, não confirmada).")
     return Reply("\n".join(lines), "identidade_usuario")
 
 
@@ -800,6 +800,13 @@ def h_definir(c):
     if key in CLIP_TERMS:
         term = clip_topic(term)
     d = brain.define(term)
+    if not d:
+        curated = understanding.definition(term)
+        if curated:
+            title, definition, url = curated
+            sources = [link("fonte de referência", url, title)] if url else []
+            return Reply(definition, "definir", sources=sources)
+
     studied = None
     if not d:
         try:
@@ -824,9 +831,8 @@ def h_definir(c):
         if not summary:
             row = db.row("SELECT text FROM knowledge WHERE kind='resumo' AND term=? COLLATE NOCASE", (term,))
             summary = text.dedupe_text(row["text"]) if row else ""
-        facts = brain.facts(term, limit=8, exclude_relations=("relaciona-se com",))
+        facts = [f for f in brain.facts(term, limit=8, exclude_relations=("relaciona-se com",)) if f.get("source") == "usuario"]
         graph = text.dedupe_text(" ".join(brain.fact_sentence(f) for f in facts))
-        concepts = brain.concepts(term, 6)
         lines = [definition]
         if summary and text.norm(summary) != text.norm(definition):
             base_parts = text.sentences(definition, min_len=20, max_len=400)
@@ -837,8 +843,6 @@ def h_definir(c):
                 lines.extend(["\nExplicação complementar", extra])
         if graph and text.norm(graph) != text.norm(definition):
             lines.extend(["\nO que tenho registrado", graph])
-        if concepts:
-            lines.append("\nConceitos relacionados: " + ", ".join(concepts[:6]) + ".")
         sources = (studied or {}).get("links", []) + edge_links(d[1])
         if sources:
             lines.append("\nFontes")
@@ -849,6 +853,57 @@ def h_definir(c):
         f"Ainda não tenho uma definição confiável de '{term}'. Posso pesquisar novamente ou você pode me ensinar: 'aprenda que {term} é ...'.",
         "definir_desconhecido",
     )
+
+
+def _previous_topic():
+    """Recupera o último assunto explicitamente apresentado pelo usuário nesta conversa."""
+    for item in reversed(history.messages(limit=40)):
+        if item.get("role") != "user":
+            continue
+        raw = text.fold(item.get("text", "")).strip()
+        match = re.match(r"^(?:o que (?:e|sao)|oque e|que e|defina|conceito de)\s+(.+?)\??$", raw)
+        if not match:
+            match = re.match(r"^como funciona\s+(.+?)\??$", raw)
+        if match:
+            topic = strip_article(match.group(1)).strip(" ?!.,")
+            if topic:
+                return topic
+    return None
+
+
+def h_followup(msg):
+    """Responde perguntas curtas usando o tópico explícito da conversa atual."""
+    topic = _previous_topic()
+    if not topic:
+        return None
+    folded = text.fold(msg)
+    if re.search(r"\b(para que|pra que|qual a utilidade|qual e a funcao)\b", folded) and re.search(r"\b(ela|ele|isso|serve)\b", folded):
+        answer = understanding.purpose(topic)
+        if answer:
+            return Reply(f"Sobre {topic}: {answer}", "pergunta_contextual")
+        return Reply(f"Você está perguntando para que {topic} serve. Ainda não tenho informação confiável suficiente sobre esse uso; posso pesquisar ou aprender com uma explicação sua.", "pergunta_contextual")
+    if re.search(r"\b(exemplo|exemplifique)\b", folded):
+        answer = understanding.example(topic)
+        if answer:
+            return Reply(f"Exemplo prático de {topic}: {answer}", "exemplo_contextual")
+        return Reply(f"Entendi que você quer um exemplo de {topic}, mas ainda não tenho um exemplo confiável registrado.", "exemplo_contextual")
+    match = re.match(r"^(?:e\s+)?([\w+#.-]+)(?:\s*,?\s*(?:e|tambem))?\s*(?:e\s+)?(?:parecido|parecida|semelhante|similar)\??$", folded)
+    if not match:
+        match = re.match(r"^e\s+([\w+#.-]+)\s*,?\s*(?:e\s+)?(?:parecido|parecida|semelhante|similar)\??$", folded)
+    if match:
+        other = match.group(1)
+        pair = {understanding.key(topic), understanding.key(other)}
+        if pair == {"python", "go"}:
+            return Reply(
+                "Sim. Python e Go são linguagens de propósito geral e podem criar APIs e serviços de backend. "
+                "A principal diferença é o foco e o modelo de execução: Python é interpretada (na implementação mais comum), "
+                "tem sintaxe concisa e é muito usada em automação e dados; Go é compilada, tem tipagem estática e "
+                "recursos de concorrência integrados, sendo comum em serviços e infraestrutura. "
+                "Exemplo: ambas podem criar uma API HTTP; em Go é comum usar goroutines para tarefas concorrentes.",
+                "comparar_contextual",
+            )
+        return Reply(f"Você quer comparar {topic} com {other}. Posso fazer isso, mas ainda não tenho dados suficientes para uma comparação confiável dos dois.", "comparar_contextual")
+    return None
 
 
 HANDLERS = {
@@ -985,11 +1040,17 @@ def route(msg):
     if not msg:
         return variant("vazio")
     f = text.fold(msg)
+    result = understanding.calculate(msg)
+    if result is not None:
+        return Reply(f"Você terá {result}.", "calculo")
     if pending.has_any():
         if YES.match(f):
             return confirm(None, True)
         if NO.match(f):
             return confirm(None, False)
+    contextual = h_followup(msg)
+    if contextual:
+        return contextual
     for name, rx in COMMANDS:
         m = rx.match(f)
         if m and name in HANDLERS:

@@ -82,6 +82,6 @@ def test_definition_includes_study_summary_and_concepts_without_news(env, monkey
     r = engine.handle("O que é blockchain?")
     assert r["intent"] == "definir"
     assert r["text"].startswith("Blockchain é")
-    assert "Explicação complementar" in r["text"] or "Conceitos relacionados" in r["text"]
-    assert "Fontes" in r["text"]
+    assert "Conceitos relacionados" not in r["text"]
+    assert r["sources"] and r["sources"][0]["url"].endswith("/wiki/Blockchain")
     assert env == []
