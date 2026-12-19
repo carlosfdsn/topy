@@ -542,11 +542,13 @@ def test_export_has_no_raw_chat(auto):
     assert data["sinais"] and "mensagens" not in data
 
 
-def test_scheduler_registers_autonomy_job(env, monkeypatch):
+def test_scheduler_does_not_duplicate_lifecycle_managed_autonomy(env, monkeypatch):
     monkeypatch.setattr(routines.config, "SCHEDULER", True)
     routines.start()
     try:
-        assert routines._state["scheduler"].get_job("autonomy") is not None
+        scheduler = routines._state["scheduler"]
+        assert scheduler.get_job("autonomy") is None
+        assert scheduler.get_job("reminders") is not None
     finally:
         routines.stop()
 

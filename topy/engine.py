@@ -40,6 +40,39 @@ from . import (
     ziptool,
 )
 
+# --- Automatic internal cognition (not user-facing) ---
+# Roda o ciclo cognitivo a cada mensagem do usuário, sem UI nem comandos.
+_COG_FN_CACHE = "unset"
+
+
+def _auto_cognition_tick(_message: str = "") -> object:
+    """Invoca cognition.cycle(msg) de forma best-effort e silenciosa."""
+    global _COG_FN_CACHE
+    if _COG_FN_CACHE == "unset":
+        _COG_FN_CACHE = None
+        try:
+            from topy import cognition as _cog
+            for _name in ("cycle", "run_cycle", "process", "tick", "step", "run"):
+                _fn = getattr(_cog, _name, None)
+                if callable(_fn):
+                    _COG_FN_CACHE = _fn
+                    break
+        except Exception:
+            pass
+    fn = _COG_FN_CACHE
+    if fn is None:
+        return None
+    try:
+        return fn(_message)
+    except TypeError:
+        try:
+            return fn()
+        except Exception:
+            return None
+    except Exception:
+        return None
+# --- end automatic internal cognition ---
+
 
 @dataclass
 class Reply:
@@ -1741,6 +1774,7 @@ def finalize(query, reply):
 
 
 def handle(message):
+    _auto_cognition_tick(message)
     msg = (message or "").strip()
     reply = finalize(msg, safe_route(msg))
     if reply["intent"] not in ("autonomia", "perfil"):

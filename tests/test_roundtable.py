@@ -289,9 +289,12 @@ def test_interrupted_conversation_is_saved_as_incomplete(fonts):
     assert row["complete"] == 0 and len(json.loads(row["events"])) == 6
 
 
-def test_ui_has_conversation_tab(env):
+def test_roundtable_backend_is_not_exposed_as_a_ui_section(env):
     html = TestClient(app).get("/").text
-    assert 'data-tab="room"' in html and 'id="roomform"' in html and "/api/roundtable/stream" in html
+    assert 'data-tab="room"' not in html
+    assert 'id="roomform"' not in html
+    assert "/api/roundtable/stream" not in html
+    assert 'data-tab="graph"' in html
 
 
 def test_nexo_weighs_the_critique_with_data(fonts):

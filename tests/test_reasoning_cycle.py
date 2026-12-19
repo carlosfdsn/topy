@@ -215,14 +215,19 @@ def test_api_endpoints(env):
     assert c.get("/api/memory/experiences").json()["items"]
 
 
-def test_ui_has_cognition_tab_and_keeps_existing_tabs(env):
+def test_ui_removes_agent_and_cognition_sections_but_keeps_core_views(env):
     html = TestClient(app).get("/").text
-    for tab in ('data-tab="chat"', 'data-tab="know"', 'data-tab="agents"', 'data-tab="notes"', 'data-tab="cog"'):
+    for tab in ('data-tab="chat"', 'data-tab="know"', 'data-tab="graph"', 'data-tab="notes"', 'data-tab="auto"'):
         assert tab in html
-    for el_id in ("cogind", "cogrun", "memrun", "labrun", "labcreate", "ophist", "contra"):
-        assert f'id="{el_id}"' in html
-    for path in ("/api/cognition/indicators", "/api/cognition/cycle", "/api/memory/recall", "/api/lab/run", "/api/cognition/history"):
-        assert path in html
+    for tab in ('data-tab="agents"', 'data-tab="room"', 'data-tab="cog"'):
+        assert tab not in html
+    for label in ("Painel de agentes", "Capacidades ativas", "Colaboração ao vivo", "Iniciar debate agora", "Memória contínua"):
+        assert label not in html
+    assert "cytoscape@3.35.1" in html
+    for control in ("graph-orphans", "graph-arrows", "graph-node-size", "graph-link-thickness", "graph-label-threshold", "graph-repel-force", "graph-link-distance", "graph-local-depth"):
+        assert f'id="{control}"' in html
+    assert '"shape": "ellipse"' in html
+    assert "hover-dim" in html and "graph-local" in html
 
 
 def test_agent_profiles_expose_codenames():

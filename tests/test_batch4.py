@@ -1,7 +1,9 @@
+import threading
+
 from fastapi.testclient import TestClient
 
-from topy import brain, context, engine, research, text
-from topy.main import app
+from topy import autonomous, autonomy, brain, context, engine, research, text
+from topy.main import _start_autonomy_loop, _stop_autonomy_loop, app
 
 
 def test_dedupe_removes_near_duplicate_sentences():
@@ -47,8 +49,6 @@ def test_open_question_has_four_sections_and_is_not_graph_only(env, monkeypatch)
 
 
 def test_graph_endpoint_returns_nodes_edges_and_counts(env):
-    from topy import brain
-    from fastapi.testclient import TestClient
     c = TestClient(app)
     brain.learn("Python", "é", "uma linguagem", "teste", 1)
     response = c.get("/api/graph")
@@ -57,3 +57,20 @@ def test_graph_endpoint_returns_nodes_edges_and_counts(env):
     assert data["stats"]["nodes"] >= 1
     assert data["stats"]["edges"] >= 1
     assert data["nodes"] and data["edges"]
+    edge = data["edges"][0]
+    assert edge["source_node"] == "python"
+    assert edge["target_node"] == "uma linguagem"
+    assert data["stats"]["total_edges"] >= data["stats"]["edges"]
+
+
+def test_autonomy_loop_starts_immediately_and_stops_cleanly(env, monkeypatch):
+    started = threading.Event()
+    enabled = []
+    monkeypatch.setattr(autonomy, "enable", lambda grant_defaults=True: enabled.append(grant_defaults))
+    monkeypatch.setattr(autonomous, "tick_safe", lambda: started.set())
+    try:
+        _start_autonomy_loop()
+        assert started.wait(timeout=2)
+        assert enabled == [True]
+    finally:
+        _stop_autonomy_loop()

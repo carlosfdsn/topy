@@ -9,19 +9,27 @@ from pydantic import BaseModel, Field
 
 from . import (
     agents, autonomous, autonomy, brain, cognition, config, context, council, curiosity, db, engine, history, lab,
-    memory, oplog, paths, reasoning, replies, roundtable, routines, userprofile,
+    memory, oplog, paths, reasoning, replies, roundtable, routines, text, userprofile,
 )
 
+from pathlib import Path
 
 @asynccontextmanager
 async def lifespan(app):
     engine.bootstrap()
     routines.start()
-    yield
-    routines.stop()
+    try:
+        _start_autonomy_loop()
+        yield
+    finally:
+        _stop_autonomy_loop()
+        routines.stop()
 
 
 app = FastAPI(title="Topy", lifespan=lifespan)
+
+BASE_DIR = Path(__file__).resolve().parent
+app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 
 
 def _host_only(value):
@@ -93,9 +101,6 @@ class DecisionFeedbackIn(BaseModel):
 STATIC_DIR = config.BASE_DIR / "static"
 
 
-@app.get("/")
-def index():
-    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -120,6 +125,9 @@ def chat_history():
 def conversations():
     return {"items": history.conversations(), "current": history.current_id()}
 
+@app.get("/")
+def index():
+    return FileResponse(STATIC_DIR / "app.html")
 
 @app.post("/api/conversations/new")
 def conversation_new():
@@ -170,9 +178,34 @@ def train(body: TrainIn):
 
 @app.get("/api/graph")
 def graph():
+    """Entrega um grafo navegável: relações apontam apenas para conceitos existentes."""
     nodes = db.rows("SELECT norm, name, created_at FROM nodes ORDER BY name COLLATE NOCASE")
-    edges = db.rows("SELECT id, subject, relation, object, weight, source, updated_at FROM edges ORDER BY id")
-    return {"nodes": nodes, "edges": edges, "stats": {"nodes": len(nodes), "edges": len(edges)}}
+    node_keys = {node["norm"] for node in nodes}
+    all_edges = db.rows(
+        "SELECT id, subject, relation, object, weight, source, updated_at "
+        "FROM edges ORDER BY weight DESC, updated_at DESC, id DESC"
+    )
+    edges = []
+    for row in all_edges:
+        source_node = row["subject"]
+        target_node = text.norm(row["object"])
+        # Não desenha arestas órfãs, auto-relações ou fatos sem nó de destino.
+        if source_node not in node_keys or target_node not in node_keys or source_node == target_node:
+            continue
+        edge = dict(row)
+        edge["source_node"] = source_node
+        edge["target_node"] = target_node
+        edges.append(edge)
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "stats": {
+            "nodes": len(nodes),
+            "edges": len(edges),
+            "total_edges": len(all_edges),
+            "hidden_edges": len(all_edges) - len(edges),
+        },
+    }
 
 
 @app.get("/api/knowledge")
@@ -667,3 +700,52 @@ def autonomy_wipe(body: AutoWipeIn):
         raise HTTPException(400, "confirmação inválida")
     autonomy.wipe()
     return _auto_overview()
+
+# ============================================================================
+# AUTONOMIA INTERNA — inicializada junto com o lifespan do servidor
+# ============================================================================
+import threading as _threading
+
+_autonomy_thread = None
+_autonomy_stop_event = None
+_autonomy_thread_guard = _threading.Lock()
+
+
+def _start_autonomy_loop() -> None:
+    """Ativa o ciclo autônomo sem depender de abas ou ações na interface."""
+    global _autonomy_thread, _autonomy_stop_event
+    with _autonomy_thread_guard:
+        if _autonomy_thread is not None and _autonomy_thread.is_alive():
+            return
+        autonomy.enable(grant_defaults=True)
+        stop_event = _threading.Event()
+
+        def _loop():
+            # O primeiro ciclo começa assim que o servidor termina o bootstrap.
+            while not stop_event.is_set():
+                try:
+                    autonomous.tick_safe()
+                except Exception as exc:
+                    autonomy.log("sistema", "falha no ciclo", f"{type(exc).__name__}: {exc}", "erro")
+                if stop_event.wait(60):
+                    break
+
+        _autonomy_stop_event = stop_event
+        _autonomy_thread = _threading.Thread(target=_loop, name="topy-autonomy", daemon=True)
+        _autonomy_thread.start()
+
+
+def _stop_autonomy_loop() -> None:
+    """Pede ao ciclo em background que encerre quando o servidor parar."""
+    global _autonomy_thread, _autonomy_stop_event
+    with _autonomy_thread_guard:
+        stop_event = _autonomy_stop_event
+        thread = _autonomy_thread
+        if stop_event is not None:
+            stop_event.set()
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=2)
+    with _autonomy_thread_guard:
+        if thread is None or not thread.is_alive():
+            _autonomy_thread = None
+            _autonomy_stop_event = None
