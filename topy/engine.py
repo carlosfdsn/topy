@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 from . import (
     actions,
     agents,
+    autocmd,
+    autonomy,
     brain,
     classifier,
     clipboard,
@@ -25,6 +27,7 @@ from . import (
     reasoning,
     synth,
     understanding,
+    userprofile,
     paths,
     pending,
     replies,
@@ -36,9 +39,6 @@ from . import (
     timeparse,
     ziptool,
 )
-
-
-from . import graphgen
 
 
 @dataclass
@@ -143,8 +143,6 @@ COMMANDS = [
     ("clima", _rx(r"^clima(?:\s+(?:em|de|para|na|no)\s+(?P<t>.+))?$")),
     ("clima", _rx(r"^(?:previsao(?:\s+do\s+tempo)?|tempo)(?:\s+(?:em|para|na|no)\s+(?P<t>.+))?$")),
     ("auditar", _rx(r"^(?:audite|auditar|auditoria)\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
-    ("unzip_open", _rx(r"^unzip\s+open\s+(?P<t>.+)$")),
-    ("unzip", _rx(r"^unzip\s+(?P<t>.+)$")),
     ("zip", _rx(r"^(?:zip|zipe|zipar|compacte|compactar)\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
     ("git_auto_commit", _rx(r"^(?:git\s+)?auto\s*commit(?:ar)?\s+(?:o\s+|a\s+)?(?:projeto\s+)?(?P<t>.+)$")),
     (
@@ -941,32 +939,6 @@ def h_auditar(c):
     return Reply(ziptool.audit_text(p, ziptool.audit(p)), "auditar")
 
 
-def h_unzip(c):
-    raw = (c.path("t") or c.get("t") or "").strip().strip('"\'')
-    archive = Path(raw).expanduser()
-    if not archive.is_absolute():
-        archive = (Path.cwd() / archive).resolve()
-    try:
-        result = ziptool.extract_zip(archive)
-    except (OSError, ValueError, ziptool.zipfile.BadZipFile) as e:
-        return Reply(f"Não consegui descompactar: {e}", "unzip")
-    return Reply(f"ZIP extraído em: {result['folder']}\n{result['files']} arquivos, {actions.fmt_size(result['bytes'])} descompactados.", "unzip", data={"folder": result["folder"]})
-
-
-def h_unzip_open(c):
-    reply = h_unzip(c)
-    if reply.intent != "unzip":
-        return reply
-    folder = (reply.data or {}).get("folder")
-    if folder:
-        try:
-            actions.open_folder(folder)
-            reply.text += "\nPasta aberta no Explorador de Arquivos."
-        except actions.ActionError as e:
-            reply.text += f"\nExtraí, mas não consegui abrir a pasta: {e}"
-    return reply
-
-
 def h_zip(c):
     p, err = project(c.get("t"))
     if err:
@@ -1527,97 +1499,8 @@ HANDLERS = {
 }
 
 
-SLASH_GRAPH = {"generate-graph", "generate_graph", "generategraph", "gerar-grafo", "gerar_grafo", "grafo", "graph"}
-SLASH_RX = re.compile(r"^\s*/(?P<name>[A-Za-z][\w-]*)(?:\s+(?P<rest>.*))?$", re.S)
-GRAPH_USAGE = (
-    "/generate-graph lê um assunto, um texto ou um documento, pesquisa a fundo e devolve um grafo interativo (arquivo .html).\n"
-    "• Assunto: /generate-graph energia solar\n"
-    "• Texto: /generate-graph seguido do texto colado\n"
-    "• Documento: clique em 📎 (ou arraste o arquivo pra cá), ou /generate-graph ~/Documentos/relatorio.pdf\n"
-    "Aceito " + ", ".join(graphgen.SUPPORTED) + "."
-)
-
-
-def parse_slash(msg):
-    """('generate-graph', 'resto') se a mensagem é um comando /generate-graph; senão None."""
-    m = SLASH_RX.match(msg or "")
-    if not m or m["name"].lower() not in SLASH_GRAPH:
-        return None
-    return m["name"].lower(), (m["rest"] or "").strip()
-
-
-def graph_reply(result):
-    kinds = {"assunto": "do assunto", "texto": "do texto", "documento": "do documento"}
-    lines = [
-        f"Pronto! Gerei o grafo {kinds.get(result['kind'], '')} «{result['title']}»: "
-        f"{text.plural(result['nodes'], 'conceito', 'conceitos')} e {text.plural(result['edges'], 'relação', 'relações')}."
-    ]
-    if result["top"]:
-        lines.append("Conceitos principais: " + ", ".join(result["top"]) + ".")
-    if result["sources"]:
-        lines.append(f"Pesquisei {text.plural(len(result['sources']), 'fonte', 'fontes')} na web.")
-    elif result["kind"] == "assunto":
-        lines.append("Não consegui fontes online agora; montei com o que o Topy já sabia.")
-    lines += result["notes"]
-    lines.append("O arquivo abre no navegador: dá pra arrastar os nós, buscar conceitos e exportar PNG/JSON.")
-    lines.append("Quer que eu salve esse arquivo em alguma pasta?")
-    label = "Salvar o grafo numa pasta?"
-    r = Reply(
-        "\n".join(lines),
-        "grafo",
-        sources=result["sources"],
-        data={"graph_file": {"name": result["file"], "url": "/api/graph/file/" + result["file"], "nodes": result["nodes"], "edges": result["edges"]}},
-    )
-    token = pending.create("graph_save_ask", {"file": result["file"], "title": result["title"]}, label, minutes=30)
-    r.pending = {"token": token, "label": label, "yes": "Sim, salvar", "no": "Não"}
-    return r
-
-
-def h_generate_graph(rest):
-    if not rest:
-        return Reply(GRAPH_USAGE, "grafo")
-    if graphgen.looks_like_file(rest):
-        return graph_reply(graphgen.from_path(rest))
-    if graphgen.looks_like_path(rest) and "\n" not in rest and len(rest) < 300:
-        return Reply(f"Não achei o arquivo '{paths.clean(rest)}'. Confira o caminho ou envie pelo botão 📎.", "grafo")
-    if "\n" in rest or len(rest) > 160:
-        return graph_reply(graphgen.from_text(rest))
-    return graph_reply(graphgen.from_subject(rest))
-
-
-def graph_folder_answer(p, msg):
-    name = p["payload"]["file"]
-    if graphgen.file_path(name) is None:
-        pending.drop(p["token"])
-        return Reply("O arquivo desse grafo não existe mais. Gere de novo com /generate-graph.", "grafo")
-    try:
-        folder, created = graphgen.resolve_folder(msg)
-        if folder is None:
-            return Reply(
-                f"Não achei a pasta '{graphgen.clean_folder_input(msg)}'. Mande o caminho completo (ex.: ~/Documentos), "
-                "um atalho (Downloads, Desktop) ou o apelido de um projeto — ou diga 'cancela'.",
-                "grafo",
-            )
-        dest = graphgen.save_copy(name, folder)
-    except graphgen.GraphError as e:
-        return Reply(f"Não salvei: {e} Mande outra pasta ou diga 'cancela'.", "grafo")
-    pending.drop(p["token"])
-    extra = " (criei a pasta)" if created else ""
-    return Reply(f"Salvei o grafo{extra} em:\n{dest}", "grafo", data={"saved_path": str(dest)})
-
-
 def execute(p):
     kind, d = p["kind"], p["payload"]
-    if kind == "graph_save_ask":
-        pending.create("graph_folder", d, "Pasta para salvar o grafo", minutes=30)
-        return Reply(
-            "Em qual pasta? Mande o caminho (ex.: ~/Documentos ou C:\\Users\\voce\\Desktop), um atalho como Downloads "
-            "ou o apelido de um projeto. Se mudar de ideia, diga 'cancela'.",
-            "grafo",
-        )
-    if kind == "graph_folder":  # um "sim" solto não escolhe a pasta
-        pending.create("graph_folder", d, "Pasta para salvar o grafo", minutes=30)
-        return Reply("Preciso do caminho da pasta (ex.: ~/Documentos, Downloads ou o apelido de um projeto).", "grafo")
     if kind == "git_commit":
         r = gittool.commit(d["path"], d["message"], d["push"])
         out = f"Commit feito: {d['message']}"
@@ -1633,6 +1516,9 @@ def execute(p):
             return Reply(f"Push não concluído em {name}: {e}.{tail}", "git")
         branch = f" ({d['branch']})" if d.get("branch") else ""
         return Reply(f"Push feito em {name}{branch}: {out}", "git")
+    if kind == "auto_wipe":
+        autonomy.wipe()
+        return Reply("Apaguei tudo da autonomia: perfil, perguntas, descobertas, registros e localização guardada.", "autonomia")
     if kind == "zip":
         return Reply(zip_text(d["path"]), "zip")
     if kind == "clean_pycache":
@@ -1653,8 +1539,6 @@ def confirm(token=None, accept=True):
     if not p:
         return Reply("Não há nada pendente pra confirmar.", "confirmacao")
     if not accept:
-        if p["kind"] in ("graph_save_ask", "graph_folder"):
-            return Reply("Beleza, não salvei. O grafo continua disponível pra baixar na conversa.", "confirmacao")
         if p["kind"] == "git_push" and p["payload"].get("after_commit"):
             name = p["payload"].get("name") or Path(p["payload"]["path"]).name
             return Reply(
@@ -1775,13 +1659,10 @@ def normalize_route_input(message):
 def route(msg):
     if not msg:
         return variant("vazio")
-    slash = parse_slash(msg)
-    if slash:
-        return h_generate_graph(slash[1])
-    waiting = pending.latest("graph_folder")
-    if waiting and graphgen.looks_like_folder_answer(msg):
-        return graph_folder_answer(waiting, msg)
     f = normalize_route_input(msg)
+    auto = autocmd.route(msg)
+    if auto:
+        return _auto_reply(auto)
     cog = cognitive_route(f, msg)
     if cog is not None:
         return cog
@@ -1812,6 +1693,15 @@ def route(msg):
     return fallback(msg)
 
 
+def _auto_reply(out):
+    body, intent, extra = out
+    reply = Reply(body, intent)
+    confirm_req = (extra or {}).get("confirm")
+    if confirm_req:
+        return with_confirm(reply, confirm_req["kind"], confirm_req["payload"], confirm_req["label"])
+    return reply
+
+
 def safe_route(msg):
     try:
         return route(msg)
@@ -1823,8 +1713,6 @@ def safe_route(msg):
         return Reply(f"Não fiz: {e}", "erro")
     except system_tools.SystemToolError as e:
         return Reply(f"Não fiz: {e}", "erro")
-    except graphgen.GraphError as e:
-        return Reply(f"Não deu pra gerar o grafo: {e}", "erro")
     except Exception as e:
         return Reply(f"Deu erro interno ({type(e).__name__}). Tente de outro jeito.", "erro")
 
@@ -1854,7 +1742,13 @@ def finalize(query, reply):
 
 def handle(message):
     msg = (message or "").strip()
-    return finalize(msg, safe_route(msg))
+    reply = finalize(msg, safe_route(msg))
+    if reply["intent"] not in ("autonomia", "perfil"):
+        try:
+            userprofile.observe(msg)
+        except Exception:
+            pass
+    return reply
 
 
 def handle_confirm(token, accept):
@@ -1865,17 +1759,6 @@ def handle_confirm(token, accept):
     except subprocess.TimeoutExpired:
         reply = Reply("O git demorou demais e foi interrompido. Tente de novo.", "erro")
     return finalize("confirmação", reply)
-
-
-def handle_graph_upload(name, data, subject=""):
-    """Documento enviado pelo botão 📎: lê, pesquisa e devolve o grafo."""
-    try:
-        reply = graph_reply(graphgen.from_document(name, data, subject))
-    except graphgen.GraphError as e:
-        reply = Reply(f"Não deu pra gerar o grafo: {e}", "erro")
-    except Exception as e:
-        reply = Reply(f"Deu erro interno ({type(e).__name__}). Tente de outro jeito.", "erro")
-    return finalize(f"📎 {name}", reply)
 
 
 def handle_clipboard(raw):

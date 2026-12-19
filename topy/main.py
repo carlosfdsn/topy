@@ -1,32 +1,16 @@
-import base64
-import binascii
 import json
-import ipaddress
-import shlex
-import subprocess
-import os
-import shutil
-import asyncio
-import codecs
-import queue
-import signal
-import threading
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
-from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import (
-    agents, brain, cognition, config, context, council, db, engine, history, lab, memory, oplog, paths, reasoning,
-    replies, roundtable, routines,
+    agents, autonomous, autonomy, brain, cognition, config, context, council, curiosity, db, engine, history, lab,
+    memory, oplog, paths, reasoning, replies, roundtable, routines, userprofile,
 )
-
-
-from . import graphgen
 
 
 @asynccontextmanager
@@ -44,27 +28,15 @@ def _host_only(value):
     return (urlparse("//" + value).hostname or "") if value else ""
 
 
-def _is_allowed_host(hostname):
-    """Aceita loopback e IPs privados da LAN, sem expor o Topy à internet."""
-    if hostname in config.ALLOWED_HOSTS:
-        return True
-    try:
-        address = ipaddress.ip_address(hostname)
-        return address.version == 4 and address.is_private
-    except ValueError:
-        return False
-
-
 @app.middleware("http")
 async def local_guard(request: Request, call_next):
     host = request.headers.get("host", "")
     name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
-    if not _is_allowed_host(name):
+    if name not in config.ALLOWED_HOSTS:
         return JSONResponse({"detail": "host não permitido"}, status_code=403)
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         origin = request.headers.get("origin")
-        origin_host = _host_only(origin.split("://", 1)[-1]) if origin else name
-        if origin and origin_host not in {"localhost", "127.0.0.1", "[::1]", "::1", "testserver", name}:
+        if origin and _host_only(origin.split("://", 1)[-1]) not in {"localhost", "127.0.0.1", "[::1]", "::1", "testserver"}:
             return JSONResponse({"detail": "origem não permitida"}, status_code=403)
         if "application/json" not in request.headers.get("content-type", ""):
             return JSONResponse({"detail": "use application/json"}, status_code=415)
@@ -75,12 +47,6 @@ class ChatIn(BaseModel):
     message: str = Field(max_length=4000)
 
 
-class GraphUploadIn(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
-    content_b64: str = Field(min_length=4, max_length=graphgen.MAX_BYTES * 4 // 3 + 16)
-    subject: str = Field(default="", max_length=200)
-
-
 class FeedbackIn(BaseModel):
     reply_id: int
     vote: int = Field(ge=-1, le=1)
@@ -89,11 +55,6 @@ class FeedbackIn(BaseModel):
 class ConfirmIn(BaseModel):
     token: str
     accept: bool = True
-
-
-class TerminalIn(BaseModel):
-    command: str = Field(min_length=1, max_length=2000)
-    cwd: str = Field(default="", max_length=2000)
 
 
 class ClipboardIn(BaseModel):
@@ -141,181 +102,6 @@ def index():
 def favicon():
     logo = STATIC_DIR / "logo.png"
     return FileResponse(logo) if logo.exists() else Response(status_code=204)
-
-
-@app.websocket("/api/terminal/ws")
-async def terminal_websocket(websocket: WebSocket):
-    """Terminal local com saída incremental, entrada interativa e interrupção."""
-    host = websocket.headers.get("host", "")
-    hostname = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
-    origin = websocket.headers.get("origin", "")
-    origin_host = _host_only(origin.split("://", 1)[-1]) if origin else hostname
-    if not _is_allowed_host(hostname) or origin_host not in {"localhost", "127.0.0.1", "[::1]", "::1", hostname}:
-        await websocket.close(code=1008)
-        return
-
-    await websocket.accept()
-    cwd = config.BASE_DIR.resolve()
-    await websocket.send_json({"type": "ready", "cwd": str(cwd), "shell": "cmd.exe" if os.name == "nt" else os.environ.get("SHELL", "/bin/sh")})
-
-    try:
-        while True:
-            message = await websocket.receive_json()
-            kind = message.get("type")
-            if kind == "close":
-                await websocket.close()
-                return
-            if kind == "command":
-                command = str(message.get("command", "")).strip()
-                if not command:
-                    continue
-                if len(command) > 8000:
-                    await websocket.send_json({"type": "error", "text": "Comando muito longo (limite: 8000 caracteres)."})
-                    continue
-
-                # Comandos que precisam alterar o estado da sessão são tratados no servidor.
-                if command.lower() in {"cls", "clear"}:
-                    await websocket.send_json({"type": "clear"})
-                    await websocket.send_json({"type": "exit", "returncode": 0, "cwd": str(cwd)})
-                    continue
-                if command.lower() in {"pwd"}:
-                    await websocket.send_json({"type": "output", "text": str(cwd) + "\n"})
-                    await websocket.send_json({"type": "exit", "returncode": 0, "cwd": str(cwd)})
-                    continue
-                if command.lower().startswith("cd") and (len(command) == 2 or command[2].isspace()):
-                    raw = command[2:].strip()
-                    if raw.lower().startswith("/d "):
-                        raw = raw[3:].strip()
-                    if not raw:
-                        await websocket.send_json({"type": "output", "text": str(cwd) + "\n"})
-                        await websocket.send_json({"type": "exit", "returncode": 0, "cwd": str(cwd)})
-                        continue
-                    raw = raw.strip().strip('"')
-                    target = Path(raw).expanduser()
-                    if not target.is_absolute():
-                        target = cwd / target
-                    try:
-                        target = target.resolve(strict=True)
-                        if not target.is_dir():
-                            raise NotADirectoryError
-                        cwd = target
-                        await websocket.send_json({"type": "output", "text": str(cwd) + "\n"})
-                        await websocket.send_json({"type": "exit", "returncode": 0, "cwd": str(cwd)})
-                    except (OSError, RuntimeError):
-                        await websocket.send_json({"type": "output", "text": f"O sistema não encontrou o caminho: {raw}\n"})
-                        await websocket.send_json({"type": "exit", "returncode": 1, "cwd": str(cwd)})
-                    continue
-
-                # Alias útil para quem alterna entre CMD e shells Unix no Windows.
-                if os.name == "nt" and command.lower() == "ls":
-                    command = "dir"
-                creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-                try:
-                    shell_command = ("chcp 65001>nul & " + command) if os.name == "nt" else command
-                    proc = subprocess.Popen(
-                        shell_command, cwd=str(cwd), stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                        bufsize=0, shell=True, creationflags=creationflags,
-                        start_new_session=(os.name != "nt"),
-                    )
-                except OSError as exc:
-                    await websocket.send_json({"type": "error", "text": str(exc)})
-                    await websocket.send_json({"type": "exit", "returncode": 1, "cwd": str(cwd)})
-                    continue
-
-                chunks: queue.Queue = queue.Queue()
-                loop = asyncio.get_running_loop()
-
-                def read_output():
-                    decoder = codecs.getincrementaldecoder("utf-8")("replace")
-                    try:
-                        while True:
-                            data = proc.stdout.read(4096)
-                            if not data:
-                                break
-                            decoded = decoder.decode(data)
-                            if decoded:
-                                loop.call_soon_threadsafe(chunks.put_nowait, decoded)
-                        tail = decoder.decode(b"", final=True)
-                        if tail:
-                            loop.call_soon_threadsafe(chunks.put_nowait, tail)
-                    finally:
-                        loop.call_soon_threadsafe(chunks.put_nowait, None)
-
-                threading.Thread(target=read_output, daemon=True).start()
-                wait_task = asyncio.create_task(asyncio.to_thread(proc.wait))
-                output_task = asyncio.create_task(asyncio.to_thread(chunks.get))
-                receive_task = asyncio.create_task(websocket.receive_json())
-                reader_finished = False
-                try:
-                    while not (wait_task.done() and reader_finished):
-                        pending = {receive_task}
-                        if not reader_finished:
-                            pending.add(output_task)
-                        if not wait_task.done():
-                            pending.add(wait_task)
-                        done, _ = await asyncio.wait(
-                            pending, return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if output_task in done:
-                            chunk = output_task.result()
-                            if chunk is not None:
-                                await websocket.send_json({"type": "output", "text": chunk})
-                                output_task = asyncio.create_task(asyncio.to_thread(chunks.get))
-                            else:
-                                reader_finished = True
-                        if receive_task in done:
-                            incoming = receive_task.result()
-                            incoming_type = incoming.get("type")
-                            if incoming_type == "stdin":
-                                data = str(incoming.get("text", ""))
-                                if proc.poll() is None and proc.stdin:
-                                    try:
-                                        proc.stdin.write(data.encode("utf-8", errors="replace"))
-                                        proc.stdin.flush()
-                                    except (BrokenPipeError, OSError):
-                                        pass
-                            elif incoming_type == "interrupt":
-                                if proc.poll() is None:
-                                    try:
-                                        if os.name == "nt":
-                                            proc.send_signal(signal.CTRL_BREAK_EVENT)
-                                        else:
-                                            os.killpg(proc.pid, signal.SIGINT)
-                                    except (OSError, ValueError, ProcessLookupError):
-                                        proc.terminate()
-                            elif incoming_type == "close":
-                                if proc.poll() is None:
-                                    proc.terminate()
-                                await websocket.close()
-                                return
-                            elif incoming_type == "command":
-                                await websocket.send_json({"type": "error", "text": "Aguarde o comando atual terminar."})
-                            receive_task = asyncio.create_task(websocket.receive_json())
-                        if wait_task in done and reader_finished:
-                            break
-                finally:
-                    for task in (output_task, receive_task):
-                        if not task.done():
-                            task.cancel()
-                    if proc.poll() is None:
-                        try:
-                            if os.name == "nt":
-                                proc.terminate()
-                            else:
-                                os.killpg(proc.pid, signal.SIGTERM)
-                        except (OSError, ProcessLookupError):
-                            proc.terminate()
-                    if proc.stdin:
-                        try:
-                            proc.stdin.close()
-                        except OSError:
-                            pass
-                await websocket.send_json({"type": "exit", "returncode": proc.returncode, "cwd": str(cwd)})
-    except WebSocketDisconnect:
-        return
-
-
 
 
 @app.post("/api/chat")
@@ -382,36 +168,6 @@ def train(body: TrainIn):
     return {"text": agents.render(result), "debate": result, "sources": result.get("links", [])}
 
 
-@app.post("/api/graph/generate")
-def graph_generate(body: GraphUploadIn):
-    """Documento anexado (botão 📎): gera o grafo igual ao /generate-graph."""
-    try:
-        data = base64.b64decode(body.content_b64, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(400, "arquivo inválido")
-    name = Path(body.name.replace("\\", "/")).name
-    reply = engine.handle_graph_upload(name, data, body.subject.strip())
-    history.record(f"📎 {name}", reply)
-    return reply
-
-
-@app.get("/api/graph/file/{name}")
-def graph_file(name: str, download: bool = False):
-    path = graphgen.file_path(name)
-    if path is None:
-        raise HTTPException(404, "grafo não encontrado")
-    headers = {
-        # o arquivo roda isolado: sem rede e sem acesso ao resto do Topy
-        "Content-Security-Policy": "sandbox allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox; "
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:",
-        "X-Content-Type-Options": "nosniff",
-    }
-    return FileResponse(
-        path, media_type="text/html; charset=utf-8", headers=headers,
-        filename=name if download else None, content_disposition_type="attachment" if download else "inline",
-    )
-
-
 @app.get("/api/graph")
 def graph():
     nodes = db.rows("SELECT norm, name, created_at FROM nodes ORDER BY name COLLATE NOCASE")
@@ -454,6 +210,7 @@ def location_set(body: LocationIn):
         context.set_session_location(body.lat, body.lon, body.name, body.source)
     else:
         raise HTTPException(400, "informe lat/lon, city ou auto")
+    autonomy.snapshot_location()
     return {"location": context.get_location()}
 
 
@@ -691,3 +448,222 @@ def roundtable_get(rid: int):
     if not r:
         raise HTTPException(404, "conversa não encontrada")
     return r
+
+
+# ---------------------------------------------------------------- Topy Autonomous
+
+class AutoSettingsIn(BaseModel):
+    enabled: bool | None = None
+    permissions: dict[str, bool] | None = None
+    quiet_start: str | None = Field(default=None, max_length=5)
+    quiet_end: str | None = Field(default=None, max_length=5)
+    max_notifications_day: int | None = Field(default=None, ge=0, le=20)
+    max_questions_day: int | None = Field(default=None, ge=0, le=10)
+    min_gap_minutes: int | None = Field(default=None, ge=0, le=720)
+    question_gap_hours: int | None = Field(default=None, ge=0, le=72)
+    radius_m: int | None = Field(default=None, ge=500, le=20000)
+    intervals: dict[str, int] | None = None
+
+
+class AutoEnableIn(BaseModel):
+    grant_defaults: bool = True
+
+
+class AutoPauseIn(BaseModel):
+    minutes: int = Field(default=240, ge=1, le=10080)
+
+
+class AutoPermissionIn(BaseModel):
+    name: str = Field(max_length=30)
+    granted: bool
+
+
+class AutoRunIn(BaseModel):
+    force: bool = True
+    only: list[str] | None = None
+
+
+class AutoSignalIn(BaseModel):
+    dimension: str = Field(max_length=20)
+    label: str = Field(min_length=2, max_length=60)
+
+
+class AutoIdIn(BaseModel):
+    id: int
+
+
+class AutoVoteIn(BaseModel):
+    id: int
+    vote: int = Field(ge=-1, le=1)
+
+
+class AutoAnswerIn(BaseModel):
+    id: int
+    answer: str = Field(max_length=600)
+
+
+class AutoSkipIn(BaseModel):
+    id: int
+    never: bool = False
+
+
+class AutoWipeIn(BaseModel):
+    confirm: str = Field(max_length=20)
+
+
+def _auto_overview():
+    return {
+        "status": autonomy.status(),
+        "agents": autonomous.agent_cards(),
+        "coverage": userprofile.coverage(),
+        "periods": userprofile.active_periods(),
+    }
+
+
+@app.get("/api/autonomy")
+def autonomy_overview():
+    return _auto_overview()
+
+
+@app.post("/api/autonomy/settings")
+def autonomy_settings(body: AutoSettingsIn):
+    _, errors = autonomy.update(body.model_dump(exclude_none=True))
+    if errors:
+        raise HTTPException(400, "; ".join(errors))
+    return _auto_overview()
+
+
+@app.post("/api/autonomy/enable")
+def autonomy_enable(body: AutoEnableIn):
+    autonomy.enable(body.grant_defaults)
+    return _auto_overview()
+
+
+@app.post("/api/autonomy/disable")
+def autonomy_disable():
+    autonomy.disable()
+    return _auto_overview()
+
+
+@app.post("/api/autonomy/pause")
+def autonomy_pause(body: AutoPauseIn):
+    autonomy.pause(body.minutes)
+    return _auto_overview()
+
+
+@app.post("/api/autonomy/resume")
+def autonomy_resume():
+    autonomy.resume()
+    return _auto_overview()
+
+
+@app.post("/api/autonomy/permission")
+def autonomy_permission(body: AutoPermissionIn):
+    perm = autonomy.resolve_permission(body.name)
+    if not perm:
+        raise HTTPException(400, "permissão inválida")
+    if body.granted and not autonomy.settings()["enabled"]:
+        autonomy.enable(False)
+    autonomy.grant(perm, body.granted)
+    return _auto_overview()
+
+
+@app.post("/api/autonomy/run")
+def autonomy_run(body: AutoRunIn):
+    if not autonomy.enabled():
+        raise HTTPException(409, "autonomia desligada ou pausada")
+    only = [t for t in (body.only or []) if t in autonomy.TASKS + ("pergunta",)] or None
+    return {"result": autonomous.tick(force=body.force, only=only), **_auto_overview()}
+
+
+@app.get("/api/autonomy/profile")
+def autonomy_profile():
+    return {"signals": userprofile.view(), "coverage": userprofile.coverage(), "periods": userprofile.active_periods()}
+
+
+@app.post("/api/autonomy/profile/add")
+def autonomy_profile_add(body: AutoSignalIn):
+    if body.dimension not in userprofile.DIMENSIONS:
+        raise HTTPException(400, "dimensão inválida")
+    row = userprofile.signal(body.dimension, body.label, "declarado")
+    if not row:
+        raise HTTPException(400, "texto inválido ou sensível")
+    return {"signal": row}
+
+
+@app.post("/api/autonomy/profile/forget")
+def autonomy_profile_forget(body: AutoIdIn):
+    if not userprofile.forget(body.id):
+        raise HTTPException(404, "item não encontrado")
+    autonomy.log("nexo", "esqueceu", f"item {body.id} removido a pedido do usuário")
+    return {"ok": True}
+
+
+@app.get("/api/autonomy/feed")
+def autonomy_feed(limit: int = 40, status: str | None = None):
+    return {"items": autonomous.feed(max(1, min(limit, 200)), status)}
+
+
+@app.post("/api/autonomy/feed/feedback")
+def autonomy_feed_feedback(body: AutoVoteIn):
+    if body.vote == 0 or not autonomous.feedback(body.id, body.vote):
+        raise HTTPException(400, "feedback inválido")
+    return {"ok": True}
+
+
+@app.post("/api/autonomy/feed/dismiss")
+def autonomy_feed_dismiss(body: AutoIdIn):
+    if not autonomous.dismiss(body.id):
+        raise HTTPException(404, "item não encontrado")
+    return {"ok": True}
+
+
+@app.post("/api/autonomy/feed/seen")
+def autonomy_feed_seen(body: AutoIdIn):
+    autonomous.mark_seen(body.id)
+    return {"ok": True}
+
+
+@app.get("/api/autonomy/questions")
+def autonomy_questions(limit: int = 30):
+    items = curiosity.listing(max(1, min(limit, 100)))
+    for q in items:
+        q["agent_name"] = autonomous.name_of(q["agent"])
+    return {"items": items}
+
+
+@app.post("/api/autonomy/questions/answer")
+def autonomy_answer(body: AutoAnswerIn):
+    r = curiosity.answer(body.id, body.answer)
+    if not r:
+        raise HTTPException(404, "pergunta não encontrada ou já encerrada")
+    return r
+
+
+@app.post("/api/autonomy/questions/skip")
+def autonomy_skip(body: AutoSkipIn):
+    r = curiosity.skip(body.id, body.never)
+    if not r:
+        raise HTTPException(404, "pergunta não encontrada ou já encerrada")
+    return r
+
+
+@app.get("/api/autonomy/log")
+def autonomy_log(limit: int = 60):
+    return {"items": autonomy.recent_log(max(1, min(limit, 300)))}
+
+
+@app.get("/api/autonomy/export")
+def autonomy_export():
+    return Response(
+        userprofile.dump_json(), media_type="application/json",
+        headers={"Content-Disposition": "attachment; filename=topy-autonomia.json"},
+    )
+
+
+@app.post("/api/autonomy/wipe")
+def autonomy_wipe(body: AutoWipeIn):
+    if body.confirm != "APAGAR":
+        raise HTTPException(400, "confirmação inválida")
+    autonomy.wipe()
+    return _auto_overview()

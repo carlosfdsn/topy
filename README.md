@@ -126,6 +126,24 @@ Digite um tema (ex.: `energia solar`) e acompanhe os cinco agentes conversando *
 - **API:** `POST /api/roundtable/stream` (NDJSON: `start`, `phase`, `status`, `typing`, `message`, `end`, `error`), `GET /api/roundtable/history` e `GET /api/roundtable/{id}`.
 - **Rede:** a aba usa os mesmos serviços de pesquisa de `estude sobre` (Wikipedia, DuckDuckGo e Google Notícias).
 
+## Topy Autonomous
+
+Os cinco agentes trabalham em segundo plano, **só depois que você ligar** (`ativar autonomia` ou aba **Autonomia**). Um ciclo roda a cada 15 min e executa apenas as tarefas vencidas.
+
+| Agente | Papel autônomo |
+| --- | --- |
+| Nexo | consolida o perfil, esquece o que esfriou, detecta hábitos de uso |
+| Faísca | pesquisa novidades e estuda seus interesses; pergunta por curiosidade |
+| Forja | acha locais e eventos perto de você (localização autorizada), dica de clima, transforma objetivos em fila de estudo |
+| Dúvida | valida fontes, derruba caça-cliques e conta fontes independentes; confirma interesses antigos |
+| Eco | pontua pelo perfil e pela confiança do agente, agrupa e entrega respeitando limites |
+
+**Memória evolutiva:** cada sinal (interesse, hobby, objetivo, hábito, aversão) tem peso com decaimento por meia-vida, evidências e confiança por origem (observado < declarado < respondido). 👍/👎 nas descobertas ajustam o perfil e a confiança do agente no conselho.
+
+**Privacidade e permissões:** desligado por padrão; permissões separadas (`pesquisar`, `aprender`, `perguntar`, `notificar`, `localizacao`); pausa, horário de silêncio e limites diários; não guarda o texto das conversas nem infere assuntos sensíveis ou segredos; localização arredondada (~1 km), nunca a cidade padrão; log de tudo o que cada agente fez e o "por quê" de cada recomendação; exportar e `esqueça tudo`.
+
+Comandos: `ativar autonomia`, `desativar autonomia`, `pausar autonomia 2h`, `autonomia`, `permitir|revogar <permissão>`, `meu perfil`, `esqueça <algo>`, `responder <texto>`, `descobertas`, `rodar autonomia`, `silencio das 22h as 8h`. API em `/api/autonomy/*`.
+
 ## Estrutura do projeto
 
 ```text
@@ -160,6 +178,12 @@ topy/
 │   ├── pending.py            # Ações pendentes de confirmação
 │   ├── history.py            # Histórico de conversas
 │   ├── routines.py           # Rotinas e agendamentos
+│   ├── autonomy.py          # Topy Autonomous: permissões, limites, horário de silêncio, auditoria e localização autorizada
+│   ├── userprofile.py       # Memória evolutiva do perfil (interesses, hobbies, objetivos, hábitos) com decaimento e confiança
+│   ├── curiosity.py         # Perguntas espontâneas dos agentes para conhecer o usuário
+│   ├── discovery.py         # Novidades, eventos e locais próximos (Google Notícias, OpenStreetMap, Open-Meteo)
+│   ├── autonomous.py        # Orquestração dos cinco agentes em segundo plano (Nexo, Faísca, Forja, Dúvida, Eco)
+│   ├── autocmd.py           # Comandos de chat da autonomia
 │   ├── timeparse.py          # Interpretação de datas/horários
 │   ├── clipboard.py          # Integração com clipboard
 │   ├── gittool.py            # Integração com Git

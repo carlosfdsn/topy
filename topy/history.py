@@ -4,7 +4,7 @@ import json
 
 from . import db, replies, text
 
-KEEP = ("id", "intent", "sources", "help", "graph_file")
+KEEP = ("id", "intent", "sources", "help")
 
 
 def _exists(cid):
@@ -60,7 +60,6 @@ def record(user_text, reply):
             "intent": reply.get("intent"),
             "sources": reply.get("sources") or [],
             "help": bool(d.get("help")),
-            "graph_file": d.get("graph_file"),
         },
     )
 
@@ -76,8 +75,6 @@ def messages(cid=None, limit=500):
         extra = {"id": p.get("id"), "sources": p.get("sources") or []}
         if p.get("help"):
             extra["data"] = {"help": replies.HELP_CATEGORIES}
-        if p.get("graph_file"):
-            extra.setdefault("data", {})["graph_file"] = p["graph_file"]
         out.append({"id": r["id"], "role": r["role"], "text": r["text"], "time": r["created_at"], "extra": extra})
     return out
 

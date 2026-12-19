@@ -11,7 +11,6 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("TOPY_DATA", str(Path.home() / ".topy")))
 DB_PATH = Path(os.environ.get("TOPY_DB", str(DATA_DIR / "topy.db")))
 ZIP_DIR = Path(os.environ.get("TOPY_ZIPS", str(DATA_DIR / "zips")))
-GRAPH_DIR = Path(os.environ.get("TOPY_GRAPHS", str(DATA_DIR / "graphs")))
 TZ_NAME = os.environ.get("TOPY_TZ", "America/Fortaleza")
 DEFAULT_CITY = os.environ.get("TOPY_CITY", "Fortaleza")
 DEFAULT_LAT = float(os.environ.get("TOPY_LAT", "-3.7172"))

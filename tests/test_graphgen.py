@@ -39,8 +39,38 @@ def gg(env, tmp_path, monkeypatch):
 
 
 def embedded(path):
+    """Lê os nós, arestas e fontes de um grafo .md (ou legado .html)."""
     raw = path.read_text(encoding="utf-8")
-    return json.loads(re.search(r'<script id="gdata" type="application/json">(.*?)</script>', raw, re.S).group(1))
+    if '<script id="gdata"' in raw:
+        return json.loads(re.search(r'<script id="gdata" type="application/json">(.*?)</script>', raw, re.S).group(1))
+
+    nodes, edges, sources = [], [], []
+    for line in raw.splitlines():
+        m_node = re.match(r"^- \[\[(.+?)\]\] \(`([^`]+)`, peso ([\d.]+)\)(?: — (.*))?$", line)
+        if m_node:
+            label = m_node.group(1)
+            nodes.append({
+                "id": label.lower(),
+                "label": label,
+                "group": m_node.group(2),
+                "weight": float(m_node.group(3)),
+                "desc": m_node.group(4) or "",
+            })
+            continue
+        m_edge = re.match(r"^\| \[\[(.+?)\]\] \| `([^`]+)` \| \[\[(.+?)\]\] \| ([\d.]+) \| (.*) \|$", line)
+        if m_edge:
+            edges.append({
+                "source": m_edge.group(1).lower(),
+                "label": m_edge.group(2),
+                "target": m_edge.group(3).lower(),
+                "weight": float(m_edge.group(4)),
+                "evidence": m_edge.group(5),
+            })
+            continue
+        m_src = re.match(r"^- \[(.+?)\]\((https?://[^)]+)\)$", line)
+        if m_src:
+            sources.append({"title": m_src.group(1), "url": m_src.group(2)})
+    return {"nodes": nodes, "edges": edges, "sources": sources}
 
 
 def docx_bytes(paragraphs):
@@ -105,13 +135,22 @@ def test_bad_documents_raise_friendly_errors(gg, name, data):
         graphgen.extract_text(name, data)
 
 
-def test_html_is_safe_and_self_contained(gg):
-    graph = {"title": "x </script><img src=x onerror=alert(1)>", "kind": "assunto", "nodes": [], "edges": [], "sources": [], "notes": [], "generated_at": "2026-01-01T00:00:00"}
-    page = graphgen.render_html(graph)
-    assert "</script><img" not in page and "<img src=x" not in page
-    assert page.count("</script>") == 2  # só os dois scripts do próprio arquivo
-    assert "http://" not in page.split('<script id="gdata"')[0] and "https://" not in page.split('<script id="gdata"')[0]
-    assert json.loads(re.search(r'type="application/json">(.*?)</script>', page, re.S).group(1))["title"] == graph["title"]
+def test_markdown_is_valid_and_structured(gg):
+    graph = {
+        "title": "Energia solar",
+        "kind": "assunto",
+        "nodes": [{"id": "energia solar", "label": "Energia solar", "group": "centro", "weight": 2.0, "desc": "Tema central"}],
+        "edges": [],
+        "sources": [],
+        "notes": [],
+        "generated_at": "2026-01-01T00:00:00",
+    }
+    md = graphgen.render_markdown(graph)
+    assert "# Grafo · Energia solar" in md
+    assert "## Conceitos" in md
+    assert "[[Energia solar]]" in md
+    assert "## Diagrama (Mermaid)" in md
+    assert "```mermaid" in md
 
 
 # ---------- fluxo no chat: gerar -> oferecer salvar -> perguntar a pasta -> mandar o caminho ----------
@@ -159,7 +198,7 @@ def test_new_subfolder_is_created_inside_existing_parent(gg):
     engine.handle("/generate-graph energia solar")
     engine.handle("sim")
     r = engine.handle(str(gg / "novos"))
-    assert "criei a pasta" in r["text"] and list((gg / "novos").glob("grafo-*.html"))
+    assert "criei a pasta" in r["text"] and list((gg / "novos").glob("grafo-*.md"))
 
 
 def test_alias_and_duplicate_names(gg):
@@ -221,8 +260,8 @@ def test_api_upload_download_and_history(gg):
     assert out["pending"]["token"] and "do documento" in out["text"]
 
     page = c.get(gf["url"])
-    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
-    assert "sandbox" in page.headers["content-security-policy"] and "connect-src" not in page.headers["content-security-policy"]
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/markdown")
+    assert page.headers.get("x-content-type-options") == "nosniff"
     dl = c.get(gf["url"] + "?download=true")
     assert "attachment" in dl.headers["content-disposition"]
 

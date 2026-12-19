@@ -75,7 +75,10 @@ def schedule_briefing(hhmm=None):
 def start():
     if not config.SCHEDULER or _state["scheduler"] is not None:
         return
+    from . import autonomous
+
     sched = BackgroundScheduler(timezone=config.tz())
+    sched.add_job(autonomous.tick_safe, "interval", minutes=15, id="autonomy", max_instances=1, coalesce=True)
     sched.add_job(check_reminders, "interval", seconds=30, id="reminders", max_instances=1)
     sched.add_job(run_study_queue, "cron", hour=3, minute=0, id="study", max_instances=1)
     _state["scheduler"] = sched

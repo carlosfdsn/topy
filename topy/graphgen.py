@@ -1,8 +1,8 @@
 """/generate-graph: lê um assunto, um texto ou um documento, pesquisa a fundo e monta um grafo.
 
-Sem LLM: os conceitos saem de TF-IDF, as relações vêm de co-ocorrência nas frases, dos fatos
-extraídos pelo estudo e do grafo de conhecimento do Topy. O resultado é um único arquivo HTML
-interativo (canvas puro, sem dependências externas) que fica em config.GRAPH_DIR.
+Sem LLM: os conceitos saem de TF-IDF, as relações vêm de co-ocorrência FORTE nas frases (>= 2 ocorrências),
+dos fatos extraídos pelo estudo e do grafo de conhecimento do Topy. O resultado é um arquivo Markdown (.md)
+com [[wikilinks]], tabela de evidências e diagrama Mermaid em config.GRAPH_DIR.
 """
 
 import html
@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import zipfile
-from datetime import datetime
+from collections import Counter
 from itertools import combinations
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -27,6 +27,7 @@ MAX_CONCEPTS = 12  # conceitos principais do assunto
 MAX_STUDIED = 6  # conceitos pesquisados um a um (2º nível)
 MAX_SOURCES = 12
 MAX_PASTED_TOPIC = 90
+MIN_COOCCURRENCE = 2  # só liga por co-ocorrência se o par aparecer junto em >= 2 frases distintas
 
 TEXT_EXT = {
     ".txt", ".md", ".markdown", ".rst", ".csv", ".tsv", ".json", ".log", ".yaml", ".yml", ".ini",
@@ -203,7 +204,7 @@ def _mentions(folded_sentence, folded_label):
 def _prune(g):
     """Remove nós soltos e limita o tamanho final, sempre mantendo o centro."""
     degree = {k: 0 for k in g.nodes}
-    for (a, b), e in g.edges.items():
+    for (a, b) in g.edges:
         degree[a] += 1
         degree[b] += 1
     keep = {g.center}
@@ -240,7 +241,7 @@ def build(topic, body="", kind="assunto", source_name=""):
         corpus += text.sentences(main.get("summary", ""), min_len=15)
         corpus += text.sentences(main.get("definition", ""), min_len=15)
 
-    # 2) conceitos: os do documento primeiro (refletem o que a pessoa enviou), depois os da pesquisa
+    # 2) conceitos: os do documento primeiro, depois os da pesquisa
     labels = []
     seen = {g.center}
 
@@ -251,9 +252,9 @@ def build(topic, body="", kind="assunto", source_name=""):
                 continue
             words = set(k.split())
             held = [w for lb in labels + [topic] for w in text.norm(lb).split()]
-            if len(words) == 1 and k in held:  # "solares" já está em "painéis solares": não duplica
+            if len(words) == 1 and k in held:
                 continue
-            if len(words) > 1:  # um termo composto substitui as palavras soltas que ele contém
+            if len(words) > 1:
                 labels[:] = [lb for lb in labels if not (len(lb.split()) == 1 and text.norm(lb) in words)]
             seen.add(k)
             labels.append(text.canon(it))
@@ -261,12 +262,12 @@ def build(topic, body="", kind="assunto", source_name=""):
     if sents:
         take(text.top_keywords(sents, exclude=topic, k=MAX_CONCEPTS))
     take(main.get("concepts", []) if main.get("ok") else [])
-    if len(labels) < 4:  # offline ou assunto raro: usa o que o Topy já aprendeu
+    if len(labels) < 4:
         take(brain.concepts(topic, limit=MAX_CONCEPTS))
     for lb in labels:
         g.add_node(lb, "conceito")
 
-    # 3) segundo nível: pesquisa cada conceito principal e traz os termos relacionados
+    # 3) segundo nível: pesquisa cada conceito principal e traz termos relacionados
     for lb in labels[:MAX_STUDIED]:
         if failures >= 3:
             g.notes.append("Parei a pesquisa online cedo: as fontes não responderam (sem internet?).")
@@ -285,9 +286,9 @@ def build(topic, body="", kind="assunto", source_name=""):
             sk = text.norm(sub)
             if sk and sk not in seen and not text.is_noise(sub):
                 g.add_node(sub, "pesquisa", weight=0.5)
-                g.add_edge(key, text.norm(sub), "relaciona-se com", 1.0)
+                g.add_edge(key, sk, "relaciona-se com", 1.5, evidence=f"Pesquisa de {lb}")
 
-    # 4) relações: centro -> conceito; co-ocorrência nas frases; fatos; conhecimento já guardado
+    # 4) relações de verdade: centro->conceito com evidência; co-ocorrência >= MIN_COOCCURRENCE; fatos; db.edges
     folded = [(s, text.fold(s)) for s in corpus]
     for key, n in list(g.nodes.items()):
         if key == g.center:
@@ -297,17 +298,28 @@ def build(topic, body="", kind="assunto", source_name=""):
         n["weight"] += len(hits)
         if hits and not n["desc"]:
             n["desc"] = text.clip(min(hits, key=lambda s: abs(len(s) - 140)), 260)
-        if n["group"] == "conceito":
-            g.add_edge(g.center, key, "relaciona-se com", 1.0 + len(hits))
+        if n["group"] == "conceito" and hits:
+            g.add_edge(g.center, key, "relaciona-se com", 1.0 + len(hits), evidence=text.clip(hits[0], 180))
+
+    # Só cria aresta de co-ocorrência se o par aparecer junto em >= MIN_COOCCURRENCE frases distintas
     concept_keys = [k for k, n in g.nodes.items() if k != g.center]
+    cooc_counts = Counter()
+    cooc_evidence = {}
     for s, f in folded:
-        present = [k for k in concept_keys if _mentions(f, text.fold(g.nodes[k]["label"]))][:6]
+        present = sorted({k for k in concept_keys if _mentions(f, text.fold(g.nodes[k]["label"]))})
         for a, b in combinations(present, 2):
-            g.add_edge(a, b, "co-ocorre", 1.0, text.clip(s, 220))
+            pair = (a, b) if a < b else (b, a)
+            cooc_counts[pair] += 1
+            cooc_evidence.setdefault(pair, text.clip(s, 220))
+    for (a, b), count in cooc_counts.items():
+        if count >= MIN_COOCCURRENCE:
+            g.add_edge(a, b, "co-ocorre", float(count), cooc_evidence[(a, b)])
+
     for s, rel, obj in study.extract_facts(topic, sents + corpus[len(sents):]):
         obj = text.clip(obj, 58).rstrip("…. ")
         k = g.add_node(obj, "fato", desc=f"{s} {rel} {obj}.", weight=1.0)
-        g.add_edge(g.center, k, rel, 1.5)
+        g.add_edge(g.center, k, rel, 2.0, evidence=f"{s} {rel} {obj}.")
+
     keys = list(g.nodes)
     if len(keys) > 1:
         marks = ",".join("?" * len(keys))
@@ -315,7 +327,7 @@ def build(topic, body="", kind="assunto", source_name=""):
             f"SELECT subject, relation, object, weight FROM edges WHERE subject IN ({marks}) AND object IN ({marks})",
             tuple(keys) + tuple(keys),
         ):
-            g.add_edge(r["subject"], r["object"], r["relation"], min(r["weight"], 3.0))
+            g.add_edge(r["subject"], r["object"], r["relation"], min(r["weight"], 3.0), evidence="Memória associativa do Topy")
 
     _prune(g)
     if len(g.nodes) < 3:
@@ -335,6 +347,70 @@ def build(topic, body="", kind="assunto", source_name=""):
     }
 
 
+# ---------------------------------------------------------------- renderização em Markdown (.md)
+
+
+def _mermaid_id(label):
+    safe = re.sub(r"\W+", "_", text.fold(label)).strip("_")
+    if not safe:
+        return "node"
+    return f"n_{safe}" if safe[0].isdigit() else safe
+
+
+def render_markdown(graph):
+    """Gera o grafo em Markdown (.md) com [[wikilinks]], tabela de evidências e Mermaid."""
+    by_id = {n["id"]: n for n in graph["nodes"]}
+    lines = [
+        f"# Grafo · {graph['title']}",
+        "",
+        f"- **Tipo:** {graph['kind']}",
+        f"- **Gerado em:** {graph['generated_at'].replace('T', ' ')}",
+        f"- **Conceitos:** {len(graph['nodes'])}",
+        f"- **Ligações verificadas:** {len(graph['edges'])}",
+    ]
+    if graph.get("source_name"):
+        lines.append(f"- **Documento:** {graph['source_name']}")
+
+    lines.extend(["", "## Conceitos", ""])
+    for n in graph["nodes"]:
+        desc = f" — {n['desc']}" if n.get("desc") else ""
+        lines.append(f"- [[{n['label']}]] (`{n['group']}`, peso {n['weight']}){desc}")
+
+    lines.extend(["", "## Ligações com Evidência", ""])
+    if graph["edges"]:
+        lines.append("| Origem | Relação | Destino | Peso | Evidência |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for e in graph["edges"]:
+            src = by_id.get(e["source"], {}).get("label", e["source"])
+            dst = by_id.get(e["target"], {}).get("label", e["target"])
+            ev = (e.get("evidence") or "—").replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| [[{src}]] | `{e['label']}` | [[{dst}]] | {e['weight']} | {ev} |")
+    else:
+        lines.append("*Nenhuma ligação atingiu o critério mínimo.*")
+
+    lines.extend(["", "## Diagrama (Mermaid)", "", "```mermaid", "flowchart LR"])
+    for e in graph["edges"]:
+        src = by_id.get(e["source"], {}).get("label", e["source"])
+        dst = by_id.get(e["target"], {}).get("label", e["target"])
+        sid, tid = _mermaid_id(src), _mermaid_id(dst)
+        slbl, tlbl = src.replace('"', "'"), dst.replace('"', "'")
+        rlbl = e["label"].replace('"', "'")
+        lines.append(f'    {sid}["{slbl}"] -->|"{rlbl}"| {tid}["{tlbl}"]')
+    lines.append("```")
+
+    if graph.get("sources"):
+        lines.extend(["", "## Fontes", ""])
+        for s in graph["sources"]:
+            lines.append(f"- [{s.get('title') or s['label']}]({s['url']})")
+
+    if graph.get("notes"):
+        lines.extend(["", "## Observações", ""])
+        for note in graph["notes"]:
+            lines.append(f"- {note}")
+
+    return "\n".join(lines) + "\n"
+
+
 # ---------------------------------------------------------------- arquivos
 
 
@@ -345,13 +421,13 @@ def _slug(s):
 def _write(graph):
     folder = Path(config.GRAPH_DIR)
     folder.mkdir(parents=True, exist_ok=True)
-    name = f"grafo-{_slug(graph['title'])}-{config.now():%Y%m%d-%H%M%S}.html"
+    name = f"grafo-{_slug(graph['title'])}-{config.now():%Y%m%d-%H%M%S}.md"
     path = folder / name
     n = 2
     while path.exists():
-        path = folder / f"grafo-{_slug(graph['title'])}-{config.now():%Y%m%d-%H%M%S}-{n}.html"
+        path = folder / f"grafo-{_slug(graph['title'])}-{config.now():%Y%m%d-%H%M%S}-{n}.md"
         n += 1
-    path.write_text(render_html(graph), encoding="utf-8")
+    path.write_text(render_markdown(graph), encoding="utf-8")
     return path
 
 
@@ -404,7 +480,6 @@ def from_path(raw_path, subject=""):
 
 
 def looks_like_file(raw):
-    """True se a mensagem é (só) o caminho de um arquivo existente."""
     t = paths.clean(raw or "")
     if not t or "\n" in t or len(t) > 400:
         return False
@@ -422,8 +497,8 @@ def looks_like_path(raw):
 
 
 def file_path(name):
-    """Caminho seguro de um grafo gerado (só aceita nomes grafo-*.html dentro de GRAPH_DIR)."""
-    if not re.fullmatch(r"grafo-[a-z0-9-]+\.html", name or ""):
+    """Caminho seguro de um grafo gerado (aceita grafo-*.md e legado grafo-*.html dentro de GRAPH_DIR)."""
+    if not re.fullmatch(r"grafo-[a-z0-9-]+\.(md|html)", name or ""):
         return None
     p = Path(config.GRAPH_DIR) / name
     return p if p.is_file() else None
@@ -463,7 +538,6 @@ def looks_like_folder_answer(raw):
 
 
 def resolve_folder(raw):
-    """Devolve (pasta, criada). Aceita alias de projeto, atalhos (Downloads…), ~ e variáveis de ambiente."""
     token = clean_folder_input(raw)
     if not token:
         return None, False
@@ -480,7 +554,7 @@ def resolve_folder(raw):
         if cand.exists():
             p = cand.resolve()
         elif looks_like_path(token) and cand.parent.is_dir():
-            cand.mkdir()  # uma pasta nova dentro de uma pasta que existe
+            cand.mkdir()
             return cand.resolve(), True
     if p is None:
         return None, False
@@ -503,300 +577,3 @@ def save_copy(filename, folder):
     except OSError as e:
         raise GraphError(f"não consegui gravar em '{folder}' ({e.__class__.__name__}).") from e
     return dest
-
-
-# ---------------------------------------------------------------- HTML do grafo
-
-
-def _json_for_html(obj):
-    s = json.dumps(obj, ensure_ascii=False)
-    return s.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-
-
-def render_html(graph):
-    values = {"TITLE": html.escape(graph["title"], quote=True), "DATA": _json_for_html(graph)}
-    return re.sub(r"__(TITLE|DATA)__", lambda m: values[m.group(1)], _TEMPLATE)
-
-
-_TEMPLATE = r"""<!doctype html>
-<html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Grafo · __TITLE__</title>
-<style>
-:root{--bg:#f5f6fa;--panel:#ffffff;--ink:#14161a;--mute:#6b7280;--line:rgba(0,0,0,.1);--acc:#7B84D6;--acc-ink:#4F5ABB;--edge:rgba(90,98,140,.38)}
-@media(prefers-color-scheme:dark){:root{--bg:#0b0c0f;--panel:#16181d;--ink:#f2f3f5;--mute:#8b92a0;--line:rgba(255,255,255,.1);--acc-ink:#9AA2E8;--edge:rgba(154,162,232,.34)}}
-*{box-sizing:border-box}
-html,body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-#app{display:grid;grid-template-columns:1fr 340px;grid-template-rows:auto 1fr;height:100%}
-header{grid-column:1/3;display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
-header h1{font-size:16px;margin:0 8px 0 0;font-weight:650}
-header small{color:var(--mute)}
-header .sp{flex:1}
-input[type=search]{min-width:170px;padding:7px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit}
-button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 11px;cursor:pointer}
-button:hover{border-color:var(--acc)}
-#stage{position:relative;overflow:hidden;min-height:300px}
-canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
-#hint{position:absolute;left:12px;bottom:10px;color:var(--mute);font-size:12px;pointer-events:none}
-#legend{position:absolute;left:12px;top:10px;display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--mute);pointer-events:none}
-#legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
-aside{overflow:auto;border-left:1px solid var(--line);background:var(--panel);padding:14px}
-aside h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:18px 0 8px}
-aside h2:first-child{margin-top:0}
-#sel h3{margin:0 0 4px;font-size:17px}
-.tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;background:rgba(123,132,214,.16);color:var(--acc-ink)}
-.chiplist{display:flex;flex-wrap:wrap;gap:6px}
-.chiplist button{padding:3px 9px;font-size:12px;border-radius:99px}
-ul{list-style:none;margin:0;padding:0}
-li{margin:0 0 6px}
-li small{color:var(--mute);display:block}
-a{color:var(--acc-ink);word-break:break-word}
-@media(max-width:820px){#app{grid-template-columns:1fr;grid-template-rows:auto 56vh 1fr}header{grid-column:1}aside{border-left:0;border-top:1px solid var(--line)}}
-</style>
-</head>
-<body>
-<div id="app">
-<header>
-  <h1 id="ttl"></h1><small id="meta"></small><span class="sp"></span>
-  <input type="search" id="q" placeholder="Buscar conceito…" aria-label="Buscar conceito">
-  <button id="zin" title="Aproximar" aria-label="Aproximar">＋</button>
-  <button id="zout" title="Afastar" aria-label="Afastar">－</button>
-  <button id="fit">Ajustar</button>
-  <button id="shake">Reorganizar</button>
-  <button id="png">PNG</button>
-  <button id="json">JSON</button>
-</header>
-<div id="stage">
-  <canvas id="cv" role="img" aria-label="Grafo interativo de conceitos"></canvas>
-  <div id="legend"></div>
-  <div id="hint">Arraste os nós · role para zoom · clique para ver as conexões</div>
-</div>
-<aside>
-  <div id="sel"></div>
-  <h2>Conceitos</h2><div id="all" class="chiplist"></div>
-  <h2>Fontes</h2><ul id="src"></ul>
-  <h2 id="nh" hidden>Observações</h2><ul id="notes"></ul>
-</aside>
-</div>
-<script id="gdata" type="application/json">__DATA__</script>
-<script>
-(function(){
-"use strict";
-var G = JSON.parse(document.getElementById("gdata").textContent);
-var COLORS = {centro:"#7B84D6", conceito:"#9AA2E8", pesquisa:"#34C79A", fato:"#F2A65A"};
-var LABELS = {centro:"Assunto", conceito:"Conceito", pesquisa:"Da pesquisa", fato:"Fato"};
-var cv = document.getElementById("cv"), ctx = cv.getContext("2d");
-var W = 0, H = 0, DPR = 1;
-var view = {x:0, y:0, k:1}, alpha = 1, running = false;
-var sel = null, hover = null, drag = null, pan = null, query = "", moved = false;
-
-var nodes = G.nodes.map(function(n, i){
-  var a = i * 2.399963, d = n.group === "centro" ? 0 : 70 + i * 9;
-  return Object.assign({}, n, {x:Math.cos(a)*d, y:Math.sin(a)*d, vx:0, vy:0, adj:[], links:[],
-    r: n.group === "centro" ? 20 : 6 + Math.min(12, Math.sqrt(n.weight || 1) * 3.2)});
-});
-var byId = {}; nodes.forEach(function(n){ byId[n.id] = n; });
-var links = [];
-G.edges.forEach(function(e){
-  var a = byId[e.source], b = byId[e.target];
-  if (!a || !b) return;
-  var l = {a:a, b:b, label:e.label, w:e.weight || 1, evidence:e.evidence || ""};
-  links.push(l); a.adj.push(b); b.adj.push(a); a.links.push(l); b.links.push(l);
-});
-
-function css(v){ return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
-function resize(){
-  var r = cv.parentElement.getBoundingClientRect();
-  DPR = window.devicePixelRatio || 1; W = r.width; H = r.height;
-  cv.width = Math.max(1, W * DPR); cv.height = Math.max(1, H * DPR);
-  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  draw();
-}
-function toWorld(px, py){ return {x:(px - view.x) / view.k, y:(py - view.y) / view.k}; }
-function pointer(e){ var r = cv.getBoundingClientRect(); return {x:e.clientX - r.left, y:e.clientY - r.top}; }
-function hit(px, py){
-  var p = toWorld(px, py);
-  for (var i = nodes.length - 1; i >= 0; i--){
-    var n = nodes[i], dx = p.x - n.x, dy = p.y - n.y, rr = n.r + 4 / view.k;
-    if (dx*dx + dy*dy <= rr*rr) return n;
-  }
-  return null;
-}
-
-function tick(){
-  var i, j, a, b, dx, dy, d2, d, f;
-  for (i = 0; i < nodes.length; i++){
-    a = nodes[i];
-    for (j = i + 1; j < nodes.length; j++){
-      b = nodes[j]; dx = b.x - a.x; dy = b.y - a.y; d2 = dx*dx + dy*dy;
-      if (d2 < 36){ dx = Math.random() - .5; dy = Math.random() - .5; d2 = 36; }
-      f = 3200 / d2 * alpha; d = Math.sqrt(d2);
-      dx = dx / d * f; dy = dy / d * f;
-      a.vx -= dx; a.vy -= dy; b.vx += dx; b.vy += dy;
-    }
-  }
-  links.forEach(function(l){
-    var dx = l.b.x - l.a.x, dy = l.b.y - l.a.y, d = Math.sqrt(dx*dx + dy*dy) || 1;
-    var rest = 95 + l.a.r + l.b.r, f = (d - rest) * 0.035 * alpha;
-    dx = dx / d * f; dy = dy / d * f;
-    l.a.vx += dx; l.a.vy += dy; l.b.vx -= dx; l.b.vy -= dy;
-  });
-  nodes.forEach(function(n){
-    n.vx -= n.x * 0.012 * alpha; n.vy -= n.y * 0.012 * alpha;
-    if (n.group === "centro"){ n.vx -= n.x * 0.06 * alpha; n.vy -= n.y * 0.06 * alpha; }
-    if (n === drag){ n.vx = 0; n.vy = 0; return; }
-    n.vx *= 0.82; n.vy *= 0.82; n.x += n.vx; n.y += n.vy;
-  });
-  alpha *= 0.985;
-}
-function loop(){
-  if (alpha > 0.012 || drag){ tick(); draw(); requestAnimationFrame(loop); }
-  else { running = false; draw(); }
-}
-function kick(a){ alpha = Math.max(alpha, a); if (!running){ running = true; requestAnimationFrame(loop); } }
-
-function matches(n){ return query && n.label.toLowerCase().indexOf(query) >= 0; }
-function related(n){ return sel && (n === sel || sel.adj.indexOf(n) >= 0); }
-
-function draw(){
-  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  ctx.fillStyle = css("--bg"); ctx.fillRect(0, 0, W, H);
-  ctx.save(); ctx.translate(view.x, view.y); ctx.scale(view.k, view.k);
-  var ink = css("--ink"), edge = css("--edge"), acc = css("--acc");
-  links.forEach(function(l){
-    var on = sel && (l.a === sel || l.b === sel);
-    ctx.globalAlpha = sel && !on ? 0.12 : 1;
-    ctx.strokeStyle = on ? acc : edge;
-    ctx.lineWidth = (on ? 1.6 : 0.8 + Math.min(2.4, Math.log(l.w + 1))) / Math.sqrt(view.k);
-    ctx.beginPath(); ctx.moveTo(l.a.x, l.a.y); ctx.lineTo(l.b.x, l.b.y); ctx.stroke();
-    if (on || view.k > 1.7){
-      ctx.globalAlpha = sel && !on ? 0.12 : 0.85; ctx.fillStyle = css("--mute");
-      ctx.font = (10 / Math.sqrt(view.k)) + "px system-ui,sans-serif"; ctx.textAlign = "center";
-      ctx.fillText(l.label, (l.a.x + l.b.x) / 2, (l.a.y + l.b.y) / 2 - 3);
-    }
-  });
-  nodes.forEach(function(n){
-    var dim = sel ? !related(n) : false, hl = matches(n);
-    ctx.globalAlpha = dim ? 0.18 : 1;
-    ctx.beginPath(); ctx.arc(n.x, n.y, n.r, 0, 6.2832);
-    ctx.fillStyle = COLORS[n.group] || COLORS.conceito; ctx.fill();
-    if (n === sel || n === hover || hl){ ctx.lineWidth = 3 / view.k; ctx.strokeStyle = hl ? "#F2A65A" : ink; ctx.stroke(); }
-    var show = n.group === "centro" || n.weight >= 3 || view.k > 1.15 || n === sel || n === hover || hl || (sel && related(n));
-    if (show){
-      ctx.fillStyle = ink; ctx.textAlign = "center";
-      ctx.font = (n.group === "centro" ? "600 14px" : "12px") + " system-ui,sans-serif";
-      ctx.save(); ctx.translate(n.x, n.y + n.r + 13 / Math.sqrt(view.k)); ctx.scale(1 / Math.sqrt(view.k), 1 / Math.sqrt(view.k));
-      ctx.fillText(n.label, 0, 0); ctx.restore();
-    }
-  });
-  ctx.restore(); ctx.globalAlpha = 1;
-}
-
-function fit(){
-  if (!nodes.length) return;
-  var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-  nodes.forEach(function(n){ x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r + 18); });
-  var k = Math.min(W / (x1 - x0 + 110), H / (y1 - y0 + 110), 2);
-  view.k = Math.max(0.2, k); view.x = W / 2 - (x0 + x1) / 2 * view.k; view.y = H / 2 - (y0 + y1) / 2 * view.k;
-  draw();
-}
-function zoomAt(px, py, factor){
-  var k = Math.min(4, Math.max(0.2, view.k * factor)), p = toWorld(px, py);
-  view.k = k; view.x = px - p.x * k; view.y = py - p.y * k; draw();
-}
-function centerOn(n){ view.x = W / 2 - n.x * view.k; view.y = H / 2 - n.y * view.k; draw(); }
-
-function el(tag, cls, txt){ var e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
-function select(n, center){
-  sel = n; renderSel(); if (n && center) centerOn(n); else draw();
-}
-function renderSel(){
-  var box = document.getElementById("sel"); box.replaceChildren();
-  if (!sel){
-    box.append(el("h2", "", "Visão geral"));
-    var p = el("p", "", nodes.length + " conceitos e " + links.length + " relações");
-    if (G.kind === "documento" && G.source_name) p.textContent += " · do documento " + G.source_name;
-    box.append(p, el("p", "", "Clique em um conceito para ver o que ele é e com o que se conecta."));
-    return;
-  }
-  box.append(el("h2", "", "Selecionado"), el("h3", "", sel.label), el("span", "tag", LABELS[sel.group] || sel.group));
-  if (sel.desc) box.append(el("p", "", sel.desc));
-  box.append(el("h2", "", "Conexões (" + sel.links.length + ")"));
-  var ul = el("ul");
-  sel.links.slice().sort(function(a, b){ return b.w - a.w; }).forEach(function(l){
-    var other = l.a === sel ? l.b : l.a, li = el("li"), b = el("button", "", other.label);
-    b.onclick = function(){ select(other, true); };
-    li.append(b, el("small", "", l.label + (l.evidence ? " — " + l.evidence : "")));
-    ul.append(li);
-  });
-  box.append(ul);
-}
-
-cv.addEventListener("pointerdown", function(e){
-  var p = pointer(e), n = hit(p.x, p.y); moved = false;
-  cv.setPointerCapture(e.pointerId);
-  if (n){ drag = n; cv.style.cursor = "grabbing"; kick(0.3); }
-  else { pan = {x:p.x, y:p.y, vx:view.x, vy:view.y}; cv.style.cursor = "grabbing"; }
-});
-cv.addEventListener("pointermove", function(e){
-  var p = pointer(e);
-  if (drag){ var w = toWorld(p.x, p.y); drag.x = w.x; drag.y = w.y; moved = true; kick(0.2); return; }
-  if (pan){ view.x = pan.vx + p.x - pan.x; view.y = pan.vy + p.y - pan.y; moved = moved || Math.abs(p.x - pan.x) + Math.abs(p.y - pan.y) > 3; draw(); return; }
-  var n = hit(p.x, p.y);
-  if (n !== hover){ hover = n; cv.style.cursor = n ? "pointer" : "grab"; draw(); }
-});
-function release(e){
-  var p = pointer(e);
-  if (!moved){ var n = hit(p.x, p.y); select(n || null, false); }
-  drag = null; pan = null; cv.style.cursor = hover ? "pointer" : "grab";
-}
-cv.addEventListener("pointerup", release);
-cv.addEventListener("pointercancel", function(){ drag = null; pan = null; });
-cv.addEventListener("wheel", function(e){ e.preventDefault(); var p = pointer(e); zoomAt(p.x, p.y, Math.exp(-e.deltaY * 0.0015)); }, {passive:false});
-
-document.getElementById("zin").onclick = function(){ zoomAt(W / 2, H / 2, 1.3); };
-document.getElementById("zout").onclick = function(){ zoomAt(W / 2, H / 2, 1 / 1.3); };
-document.getElementById("fit").onclick = fit;
-document.getElementById("shake").onclick = function(){ nodes.forEach(function(n){ if (n.group !== "centro"){ n.x += (Math.random() - .5) * 80; n.y += (Math.random() - .5) * 80; } }); alpha = 1; kick(1); setTimeout(fit, 1400); };
-function download(name, blob){ var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000); }
-var base = (G.title || "grafo").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "grafo";
-document.getElementById("png").onclick = function(){ draw(); cv.toBlob(function(b){ if (b) download(base + ".png", b); }); };
-document.getElementById("json").onclick = function(){ download(base + ".json", new Blob([JSON.stringify(G, null, 2)], {type:"application/json"})); };
-document.getElementById("q").addEventListener("input", function(e){
-  query = e.target.value.trim().toLowerCase(); draw();
-});
-document.getElementById("q").addEventListener("keydown", function(e){
-  if (e.key !== "Enter" || !query) return;
-  var n = nodes.filter(matches)[0]; if (n) select(n, true);
-});
-addEventListener("resize", resize);
-
-document.getElementById("ttl").textContent = G.title;
-document.getElementById("meta").textContent = nodes.length + " conceitos · " + links.length + " relações · " + (G.generated_at || "").replace("T", " ").slice(0, 16);
-var lg = document.getElementById("legend");
-Object.keys(LABELS).forEach(function(k){
-  if (!nodes.some(function(n){ return n.group === k; })) return;
-  var s = el("span"), i = el("i"); i.style.background = COLORS[k]; s.append(i, document.createTextNode(LABELS[k])); lg.append(s);
-});
-var all = document.getElementById("all");
-nodes.slice().sort(function(a, b){ return b.weight - a.weight; }).forEach(function(n){
-  var b = el("button", "", n.label); b.onclick = function(){ select(n, true); }; all.append(b);
-});
-var src = document.getElementById("src");
-(G.sources || []).forEach(function(s){
-  if (!/^https?:\/\//i.test(s.url)) return;
-  var li = el("li"), a = el("a", "", s.title || s.label); a.href = s.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-  li.append(a, el("small", "", s.label)); src.append(li);
-});
-if (!src.childElementCount) src.append(el("li", "", G.kind === "documento" ? "Montado a partir do documento enviado." : "Sem fontes online nesta geração."));
-if ((G.notes || []).length){ document.getElementById("nh").hidden = false; G.notes.forEach(function(t){ document.getElementById("notes").append(el("li", "", t)); }); }
-
-renderSel(); resize(); kick(1);
-setTimeout(fit, 900); setTimeout(fit, 2200);
-})();
-</script>
-</body>
-</html>
-"""

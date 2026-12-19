@@ -263,6 +263,63 @@ CREATE TABLE IF NOT EXISTS roundtable (
     complete INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS profile_signals (
+    id INTEGER PRIMARY KEY,
+    dimension TEXT NOT NULL,
+    key TEXT NOT NULL,
+    label TEXT NOT NULL,
+    weight REAL NOT NULL DEFAULT 0.3,
+    evidence INTEGER NOT NULL DEFAULT 1,
+    confidence REAL NOT NULL DEFAULT 0.3,
+    source TEXT NOT NULL DEFAULT 'observado',
+    active INTEGER NOT NULL DEFAULT 1,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    UNIQUE(dimension, key)
+);
+CREATE INDEX IF NOT EXISTS idx_signals_dim ON profile_signals(dimension, active);
+CREATE TABLE IF NOT EXISTS auto_questions (
+    id INTEGER PRIMARY KEY,
+    agent TEXT NOT NULL,
+    dimension TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    qkey TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    question TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pendente',
+    answer TEXT,
+    learned TEXT,
+    created_at TEXT NOT NULL,
+    asked_at TEXT,
+    answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_autoq_status ON auto_questions(status);
+CREATE TABLE IF NOT EXISTS auto_feed (
+    id INTEGER PRIMARY KEY,
+    uid TEXT NOT NULL UNIQUE,
+    agent TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    score REAL NOT NULL DEFAULT 0,
+    why TEXT NOT NULL DEFAULT '',
+    evidence TEXT,
+    status TEXT NOT NULL DEFAULT 'novo',
+    notified_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feed_status ON auto_feed(status, notified_at);
+CREATE TABLE IF NOT EXISTS auto_log (
+    id INTEGER PRIMARY KEY,
+    agent TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',
+    created_at TEXT NOT NULL
+);
 """
 
 _lock = threading.RLock()
