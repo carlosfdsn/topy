@@ -97,6 +97,19 @@ HELP_CATEGORIES = [
             {"cmd": "memoria do <agente>", "desc": "personalidade, estatísticas e lembranças de nexo, duvida, faisca, forja ou eco"},
         ],
     },
+    {
+        "id": "orquestrador",
+        "title": "Orquestrador e habilidades",
+        "items": [
+            {"cmd": "orquestre <pedido>", "desc": "divide o pedido em tarefas (separe com ; ou 'e depois'), delega aos agentes, valida, repete com outra estratégia se falhar e entrega com evidências"},
+            {"cmd": "orquestracoes", "desc": "histórico das orquestrações"},
+            {"cmd": "orquestracao <n> [detalhes]", "desc": "resultado, evidências e (com 'detalhes') o rastro de colaboração entre os agentes"},
+            {"cmd": "orquestracao <n> boa|ruim", "desc": "sua avaliação ajusta a confiança das habilidades usadas"},
+            {"cmd": "habilidades [de <agente>]", "desc": "o que aprendi com os resultados, por confiança"},
+            {"cmd": "habilidade <n>", "desc": "detalhes: estratégia, evidências, agentes e histórico da confiança"},
+            {"cmd": "arquive habilidade <n>", "desc": "tira a habilidade de uso (restaure habilidade <n> devolve)"},
+        ],
+    },
 ]
 
 HELP = "Comandos:\n" + "\n".join(

@@ -107,6 +107,37 @@ Digite `ajuda` no chat para ver a lista disponível na própria aplicação. Os 
 - **Ciclo** (`cognition.py`): conecta os três módulos e transforma conclusões em experiências, reforçando as relações que sustentaram conclusões confiáveis.
 - **Isolamento do código executado:** análise estática (só módulos da biblioteca padrão de uma lista permitida; nada de `eval`/`exec`/`open`/atributos internos), processo separado `python -I -S -B` em pasta temporária descartável, *audit hook* bloqueando rede, subprocessos, `ctypes` e acesso a arquivos fora da pasta, limite de tempo total e por teste, saída truncada e, no Linux/macOS, `setrlimit` (CPU/memória/arquivo); no Windows, Job Object com limite de memória e de processos.
 
+### Topy Intelligence 2.0: Orquestrador e Habilidades
+
+Dois módulos novos que **reutilizam** os agentes e a memória que já existem (sem LLM, sem rede por padrão):
+
+**Agent Orchestrator** (`orquestre <pedido>`; `POST /api/orchestrator/run`)
+
+1. **Plano**: divide o pedido em tarefas (`;`, "e depois", ou verbos de ação encadeados) e classifica cada uma com o motor de raciocínio.
+2. **Delegação**: cada tipo de tarefa tem líder e equipe por especialidade (ex.: código → Forja; decisão → Eco; verificação → Dúvida). O líder muda se um colega tiver histórico real bem melhor na área. O validador é sempre outro agente.
+3. **Execução e colaboração**: os agentes trabalham no quadro-negro (`reasoning`); tarefas dependentes ("com base nisso") herdam o contexto das anteriores.
+4. **Validação**: conhecimento, confiança mínima, evidência direta, coerência (sem contradição aberta) e, para código, testes no laboratório.
+5. **Retentativa**: se reprovar, repete com **outra** estratégia: `direta` → `ampliar` (recuperação ampliada) → `debater` (o conselho de agentes discute e vota). A pesquisa externa (`pesquisar`) só entra com `allow_research`. Erro de um agente vira tentativa falha, não queda do pedido.
+6. **Evidências**: o resultado traz referências reais (`edge:`, `exp:`, `lab:`) com origem e confiabilidade, o rastro de quem fez o quê e as habilidades usadas. Conclusões antigas do próprio Topy (sem teste) não contam como evidência.
+
+As tarefas são só cognitivas: o orquestrador não executa ações no sistema. Só pesquisa na internet numa tarefa em que você pediu `estude`/`pesquise`.
+
+**Skill Learning Engine** (`habilidades`; `GET /api/skills`)
+
+- **Procedimentos**: placar de cada estratégia por tipo de tarefa. A cada tentativa a confiança sobe ou cai (média Beta, a mesma da memória).
+- **Soluções**: receita de cada problema (estratégia que funcionou, o que evitar, evidências). Entram no índice de `recupere` e são achadas por significado em problemas parecidos.
+- **Falhas** também ensinam: estratégias que falharam passam para o fim da fila daquele problema e da área.
+- **Compartilhamento**: a biblioteca é única; a lição vai para a memória dos cinco agentes e o placar por agente (líder/validador/apoio) define quem lidera.
+- **Feedback real**: `orquestracao <n> boa|ruim` (ou `POST /api/orchestrator/feedback`) reforça ou enfraquece as habilidades, e trocar o voto desfaz o anterior.
+
+| Comando | O que faz |
+|---|---|
+| `orquestre <pedido>` | executa a orquestração |
+| `orquestracoes` / `orquestracao <n> [detalhes]` | histórico / resultado com evidências e rastro |
+| `orquestracao <n> boa\|ruim` | avalia o resultado |
+| `habilidades [de <agente>]` / `habilidade <n>` | biblioteca aprendida / detalhes e histórico da confiança |
+| `arquive habilidade <n>` / `restaure habilidade <n>` | tira / devolve a habilidade de uso |
+
 ### Conversa entre agentes (aba **Conversa**)
 
 Digite um tema (ex.: `energia solar`) e acompanhe os cinco agentes conversando **ao vivo**, sem resposta instantânea: cada fala aparece depois de um indicador de "pesquisando…" e "digitando…", com tempo proporcional ao tamanho do texto.
@@ -170,6 +201,8 @@ topy/
 │   ├── lab.py               # Laboratório: criação, testes, correção e aprendizado
 │   ├── sandbox.py           # Execução isolada de código
 │   ├── synth.py             # Síntese de programas por exemplos
+│   ├── orchestrator.py      # Agent Orchestrator: plano, delegação, validação, retentativas e evidências
+│   ├── skills.py            # Skill Learning Engine: habilidades, confiança por resultados reais e recuperação
 │   ├── cognition.py         # Ciclo recuperar → raciocinar → experimentar → validar → aprender
 │   ├── oplog.py             # Histórico e indicadores das operações cognitivas
 │   ├── replies.py            # Ajuda e catálogo de comandos

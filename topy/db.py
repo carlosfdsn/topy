@@ -320,6 +320,67 @@ CREATE TABLE IF NOT EXISTS auto_log (
     status TEXT NOT NULL DEFAULT 'ok',
     created_at TEXT NOT NULL
 );
+-- Skill Learning Engine: habilidades aprendidas com resultados reais.
+-- kind 'procedimento' = estratégia que funciona numa área (tipo de tarefa);
+-- kind 'solucao' = receita de um problema concreto (estratégia + referências das evidências).
+CREATE TABLE IF NOT EXISTS skills (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    area TEXT NOT NULL DEFAULT 'geral',
+    name TEXT NOT NULL,
+    signature TEXT NOT NULL UNIQUE,
+    trigger TEXT NOT NULL DEFAULT '',
+    concepts TEXT,
+    procedure TEXT,
+    solution TEXT,
+    origin TEXT NOT NULL DEFAULT 'raciocinio',
+    owner TEXT,
+    successes INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    confidence REAL NOT NULL DEFAULT 0.5,
+    uses INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'ativa',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skills_area ON skills(area, kind, status);
+CREATE TABLE IF NOT EXISTS skill_agents (
+    skill_id INTEGER NOT NULL,
+    agent TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'apoio',
+    successes INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(skill_id, agent, role)
+);
+CREATE TABLE IF NOT EXISTS skill_log (
+    id INTEGER PRIMARY KEY,
+    skill_id INTEGER NOT NULL,
+    run_id INTEGER,
+    outcome TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    before REAL,
+    after REAL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_skill_log_skill ON skill_log(skill_id);
+-- Agent Orchestrator: cada execução guarda plano, tarefas, tentativas, evidências e rastro de colaboração.
+CREATE TABLE IF NOT EXISTS orch_runs (
+    id INTEGER PRIMARY KEY,
+    problem TEXT NOT NULL,
+    status TEXT NOT NULL,
+    plan TEXT,
+    tasks TEXT,
+    evidence TEXT,
+    result TEXT,
+    confidence REAL NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    skills TEXT,
+    trace TEXT,
+    feedback INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
 """
 
 _lock = threading.RLock()

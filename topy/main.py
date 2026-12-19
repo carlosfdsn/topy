@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from . import (
     agents, autonomous, autonomy, brain, cognition, config, context, council, curiosity, db, engine, history, lab,
-    memory, oplog, paths, reasoning, replies, roundtable, routines, text, userprofile,
+    memory, oplog, orchestrator, paths, reasoning, replies, roundtable, routines, skills, text, userprofile,
 )
 
 from pathlib import Path
@@ -96,6 +96,17 @@ class DecisionIn(BaseModel):
 class DecisionFeedbackIn(BaseModel):
     id: int
     vote: int = Field(ge=-1, le=1)
+
+
+class OrchestrateIn(BaseModel):
+    problem: str = Field(min_length=1, max_length=2000)
+    allow_research: bool = False
+    max_attempts: int = Field(default=orchestrator.MAX_ATTEMPTS, ge=1, le=len(orchestrator.STRATEGIES))
+
+
+class SkillSuggestIn(BaseModel):
+    problem: str = Field(min_length=1, max_length=2000)
+    area: str | None = Field(default=None, max_length=20)
 
 
 STATIC_DIR = config.BASE_DIR / "static"
@@ -453,6 +464,64 @@ def council_feedback(body: DecisionFeedbackIn):
 @app.get("/api/council/agents")
 def council_agents():
     return {"items": council.profiles()}
+
+
+# ---------------------------------------------------------------- orquestrador e habilidades
+
+@app.post("/api/orchestrator/run")
+def orchestrator_run(body: OrchestrateIn):
+    return orchestrator.run(body.problem, allow_research=body.allow_research, max_attempts=body.max_attempts)
+
+
+@app.get("/api/orchestrator/runs")
+def orchestrator_runs(limit: int = 20):
+    return {"items": orchestrator.runs(limit)}
+
+
+@app.get("/api/orchestrator/runs/{rid}")
+def orchestrator_get(rid: int):
+    r = orchestrator.get(rid)
+    if not r:
+        raise HTTPException(404, "orquestração não encontrada")
+    return r
+
+
+@app.post("/api/orchestrator/feedback")
+def orchestrator_feedback(body: DecisionFeedbackIn):
+    r = orchestrator.feedback(body.id, body.vote)
+    if not r:
+        raise HTTPException(404, "orquestração não encontrada")
+    return {"id": r["id"], "feedback": r["feedback"]}
+
+
+@app.get("/api/skills")
+def skills_list(area: str | None = None, kind: str | None = None, status: str = "ativa", agent: str | None = None, limit: int = 50):
+    if status not in ("ativa", "arquivada", "todas"):
+        raise HTTPException(400, "status inválido")
+    if agent and agent not in agents.AGENT_AVATARS:
+        raise HTTPException(400, "agente inválido")
+    return {"items": skills.catalog(area, kind, None if status == "todas" else status, agent, limit), "stats": skills.stats()}
+
+
+@app.post("/api/skills/suggest")
+def skills_suggest(body: SkillSuggestIn):
+    return {"items": skills.suggest(body.problem, body.area)}
+
+
+@app.get("/api/skills/{sid}")
+def skills_get(sid: int):
+    sk = skills.get(sid)
+    if not sk:
+        raise HTTPException(404, "habilidade não encontrada")
+    return {**sk, "agents": skills.agents_of(sid), "history": skills.history(sid, 20)}
+
+
+@app.post("/api/skills/{sid}/archive")
+def skills_archive(sid: int, archived: bool = True):
+    sk = skills.archive(sid, archived)
+    if not sk:
+        raise HTTPException(404, "habilidade não encontrada")
+    return sk
 
 
 # ---------------------------------------------------------------- sala de conversa dos agentes

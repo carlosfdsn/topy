@@ -10,7 +10,7 @@ from contextlib import contextmanager
 
 from . import db, text
 
-MODULES = ("memoria", "raciocinio", "laboratorio", "ciclo")
+MODULES = ("memoria", "raciocinio", "laboratorio", "ciclo", "orquestrador", "habilidades")
 
 
 def record(module, action, summary, status="ok", duration_ms=0, ref_id=None, data=None):
@@ -84,6 +84,15 @@ def indicators():
     good = (lab.get("ok") or 0) + (lab.get("fixed") or 0)
     by_module = {m: _count("SELECT COUNT(*) AS c FROM cognitive_ops WHERE module=?", (m,)) for m in MODULES}
     errors = _count("SELECT COUNT(*) AS c FROM cognitive_ops WHERE status='erro'")
+    orch = db.row(
+        "SELECT COUNT(*) AS c, SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END) AS ok, AVG(confidence) AS conf, "
+        "AVG(attempts) AS att FROM orch_runs"
+    ) or {}
+    sk = db.row(
+        "SELECT COUNT(*) AS c, SUM(CASE WHEN status='ativa' THEN 1 ELSE 0 END) AS ativas, "
+        "AVG(CASE WHEN status='ativa' THEN confidence END) AS conf, SUM(uses) AS uses FROM skills"
+    ) or {}
+    total_orch = orch.get("c") or 0
     return {
         "memoria": {
             "conceitos": _count("SELECT COUNT(*) AS c FROM nodes"),
@@ -109,6 +118,18 @@ def indicators():
             "execucoes": cyc.get("c") or 0,
             "confianca_media": round(cyc.get("conf") or 0, 3),
             "ultimo": last,
+        },
+        "orquestrador": {
+            "execucoes": total_orch,
+            "taxa_sucesso": round((orch.get("ok") or 0) / total_orch, 3) if total_orch else 0,
+            "confianca_media": round(orch.get("conf") or 0, 3),
+            "tentativas_media": round(orch.get("att") or 0, 2),
+        },
+        "habilidades": {
+            "total": sk.get("c") or 0,
+            "ativas": sk.get("ativas") or 0,
+            "confianca_media": round(sk.get("conf") or 0, 3),
+            "aplicacoes": sk.get("uses") or 0,
         },
         "operacoes": {"por_modulo": by_module, "erros": errors},
     }

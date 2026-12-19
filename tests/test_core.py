@@ -285,5 +285,5 @@ def test_news_without_city_asks_instead_of_searching_coords(env):
 def test_help_categories_for_ui(env):
     r = engine.handle("ajuda")
     cats = r["data"]["help"]
-    assert [c["title"] for c in cats] == ["Estudo & Memória", "Clima & Rotina", "Autonomia (Topy Autonomous)", "Dev & Git", "Sistema", "Conselho de agentes"]
+    assert [c["title"] for c in cats] == ["Estudo & Memória", "Clima & Rotina", "Autonomia (Topy Autonomous)", "Dev & Git", "Sistema", "Conselho de agentes", "Orquestrador e habilidades"]
     assert r["text"].startswith("Comandos:") and "limpar ruido" in r["text"]

@@ -286,7 +286,8 @@ def _corpus_key():
     e = db.row("SELECT COUNT(*) AS c, MAX(updated_at) AS u, SUM(weight) AS w FROM edges") or {}
     x = db.row("SELECT COUNT(*) AS c, MAX(updated_at) AS u FROM experiences") or {}
     k = db.row("SELECT COUNT(*) AS c, MAX(id) AS m FROM knowledge WHERE kind='resumo'") or {}
-    return (db.generation, tuple(e.values()), tuple(x.values()), tuple(k.values()))
+    s = db.row("SELECT COUNT(*) AS c, MAX(updated_at) AS u, SUM(confidence) AS f FROM skills WHERE kind='solucao' AND status='ativa'") or {}
+    return (db.generation, tuple(e.values()), tuple(x.values()), tuple(k.values()), tuple(s.values()))
 
 
 def _build_index():
@@ -320,6 +321,14 @@ def _build_index():
             "text": f"{r['term']}: {r['text']}", "origin": origin, "reliability": prior(origin),
             "concepts": {text.norm(r["term"])},
         })
+    # habilidades aprendidas (Skill Learning Engine): receitas de problemas já resolvidos ou que falharam
+    for r in db.rows("SELECT * FROM skills WHERE kind='solucao' AND status='ativa' ORDER BY id DESC LIMIT 2000"):
+        summary = (json.loads(r["solution"]) if r.get("solution") else {}).get("summary", "")
+        docs.append({
+            "type": "habilidade", "ref": f"skill:{r['id']}", "id": r["id"], "subject": text.norm(r["area"]),
+            "text": f"{r['trigger']}. {summary}".strip(), "origin": r["origin"], "reliability": r["confidence"],
+            "concepts": set(json.loads(r["concepts"]) if r.get("concepts") else []),
+        })
     _idx.update(key=key, docs=docs, word=None, char=None, wm=None, cm=None)
     if docs:
         bodies = [d["text"] for d in docs]
@@ -352,10 +361,11 @@ def conversation_context(n=6):
     return out
 
 
-def recall(query, k=8, context=None):
-    """Recupera fatos, experiências e resumos por significado e contexto.
+def recall(query, k=8, context=None, types=None):
+    """Recupera fatos, experiências, resumos e habilidades por significado e contexto.
 
     score = 0,45·similaridade (palavras + n-gramas) + 0,35·ativação no grafo + 0,20·confiabilidade
+    `types` (opcional) restringe o resultado a certos tipos de item ('fato', 'experiencia', 'resumo', 'habilidade').
     """
     with oplog.timed("memoria", "recuperar") as op:
         idx = _build_index()
@@ -379,6 +389,8 @@ def recall(query, k=8, context=None):
         top_act = max(act.values()) if act else 1.0
         scored = []
         for i, d in enumerate(docs):
+            if types and d["type"] not in types:
+                continue
             sim = 0.6 * float(sim_w[i]) + 0.4 * float(sim_c[i])
             a = max((act.get(c, 0.0) for c in d["concepts"]), default=0.0) / (top_act or 1.0)
             if sim < 0.12 and a < 0.2:

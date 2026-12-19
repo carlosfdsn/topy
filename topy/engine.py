@@ -24,7 +24,9 @@ from . import (
     lab,
     memory,
     oplog,
+    orchestrator,
     reasoning,
+    skills,
     synth,
     understanding,
     userprofile,
@@ -1298,6 +1300,13 @@ COG_COMMANDS = [
     ("associacoes", _rx(r"^(?:associacoes|conexoes)\s+(?:de|do|da|sobre)\s+(?P<t>.+)$")),
     ("relacionar", _rx(r"^(?:relacione|associe|conecte)\s+(?P<a>.+?)\s+(?:com|a|ao|e)\s+(?P<b>.+)$")),
     ("caminho", _rx(r"^(?:qual\s+(?:e\s+)?a\s+relacao\s+entre|como\s+se\s+relacionam)\s+(?P<a>.+?)\s+e\s+(?P<b>.+?)$")),
+    ("orquestracao_feedback", _rx(r"^(?:orquestracao|orquestrador)\s+(?P<n>\d+)\s+(?P<v>boa|bom|otima|otimo|ruim|errada|errado|neutra|neutro)$")),
+    ("orquestracao_ver", _rx(r"^(?:orquestracao|orquestrador|colaboracao)\s+(?P<n>\d+)(?:\s+(?P<d>detalhes|detalhe|rastro))?$")),
+    ("orquestracoes", _rx(r"^(?:orquestracoes|historico\s+do\s+orquestrador|historico\s+de\s+orquestracoes)$")),
+    ("orquestrar", _rx(r"^(?:orquestre|orquestrar|coordene|coordenar|delegue|delegar)(?:\s+(?:sobre|a\s+tarefa|o\s+pedido))?\s*(?P<t>[\s\S]+)$")),
+    ("habilidade_acao", _rx(r"^(?P<a>arquive|arquivar|restaure|restaurar)\s+habilidade\s+(?P<n>\d+)$")),
+    ("habilidade", _rx(r"^habilidade\s+(?P<n>\d+)$")),
+    ("habilidades", _rx(r"^(?:habilidades|minhas\s+habilidades|habilidades\s+aprendidas|skills)(?:\s+(?:de|do|da)\s+(?P<a>nexo|duvida|faisca|forja|eco))?$")),
     ("ciclo", _rx(r"^(?:raciocine|raciocinar|pense|analise|resolva|investigue)(?:\s+(?:sobre|o\s+problema|a\s+questao|o\s+caso))?\s*(?P<t>[\s\S]+)$")),
 ]
 
@@ -1375,13 +1384,74 @@ def c_conselho_memoria(c):
     lines = [f"🧠 {p['nome']} ({p['codename']}) · {p['funcao']}", f"Estratégia: {p['estrategia']}",
              "Traços: " + ", ".join(f"{k} {v:.2f}" for k, v in p["tracos"].items()),
              f"Debates: {s['debates']} · perguntas: {s['questions']} · acertos: {s['hits']} · erros: {s['misses']} · confiança: {p['confianca']:.0%}"]
-    mem = [m for m in p["memoria"] if m["kind"] in ("posicao", "licao")][:5]
+    mem = [m for m in p["memoria"] if m["kind"] in ("posicao", "licao", "habilidade")][:5]
     if mem:
         lines.append("Lembranças recentes:")
         lines += [f"  • [{m['kind']}] {text.clip(m['topic'], 40)}: {text.clip(m['content'], 80)}" + (f" ({m['outcome']})" if m["outcome"] else "") for m in mem]
     else:
         lines.append("Ainda sem lembranças: convoque o conselho com 'conselho <problema>'.")
     return Reply("\n".join(lines), "conselho", data={"agent_profile": p})
+
+
+def c_orquestrar(c):
+    problem = c.get("t").strip(" :")
+    if not problem:
+        return Reply("Qual pedido? Ex.: orquestre compare python com go; crie uma função que calcule o fatorial", "orquestrador")
+    res = orchestrator.run(problem)
+    edges = [int(e["ref"].split(":")[1]) for e in res["evidence"] if str(e.get("ref", "")).startswith("edge:")]
+    return Reply(res["text"], "orquestrador", data={"orchestration": res}, edge_ids=edges)
+
+
+def c_orquestracoes(c):
+    items = orchestrator.runs(10)
+    if not items:
+        return Reply("Nenhuma orquestração ainda. Use: orquestre <pedido>", "orquestrador")
+    mark = {1: " 👍", -1: " 👎", 0: ""}
+    lines = ["Últimas orquestrações:"]
+    for i in items:
+        lines.append(f"  #{i['id']} {i['created_at'][5:16].replace('T', ' ')} · {text.clip(i['problem'], 55)} → {i['status']} "
+                     f"(conf. {i['confidence']:.0%}, {i['attempts']} tentativa(s){mark.get(i['feedback'], '')})")
+    return Reply("\n".join(lines), "orquestrador", data={"runs": items})
+
+
+def c_orquestracao_ver(c):
+    r = orchestrator.get(int(c.get("n")))
+    if not r:
+        return Reply("Essa orquestração não existe. Veja a lista com: orquestracoes", "orquestrador")
+    return Reply(orchestrator.render(r, trace=bool(c.get("d"))), "orquestrador", data={"orchestration": r})
+
+
+def c_orquestracao_feedback(c):
+    vote = {"boa": 1, "bom": 1, "otima": 1, "otimo": 1, "ruim": -1, "errada": -1, "errado": -1}.get(text.fold(c.get("v")).lower(), 0)
+    r = orchestrator.feedback(int(c.get("n")), vote)
+    if not r:
+        return Reply("Essa orquestração não existe. Veja a lista com: orquestracoes", "orquestrador")
+    msg = {1: "Anotado 👍: reforcei as habilidades usadas.", -1: "Anotado 👎: enfraqueci as habilidades usadas.", 0: "Avaliação removida."}[vote]
+    return Reply(msg, "orquestrador", data={"run_id": r["id"], "feedback": r["feedback"]})
+
+
+def c_habilidades(c):
+    agent = text.fold(c.get("a")).lower() or None
+    items = skills.catalog(agent=agent, limit=12)
+    if not items:
+        return Reply("Ainda não aprendi nenhuma habilidade. Use 'orquestre <pedido>' e eu aprendo com os resultados.", "habilidades")
+    head = f"Habilidades de {agents.AGENT_AVATARS[agent]['name']}:" if agent else "Habilidades aprendidas (por confiança):"
+    return Reply("\n".join([head] + ["  " + skills.render(s) for s in items] + ["Detalhes: habilidade <n>"]), "habilidades", data={"skills": items})
+
+
+def c_habilidade(c):
+    sk = skills.get(int(c.get("n")))
+    if not sk:
+        return Reply("Essa habilidade não existe. Veja a lista com: habilidades", "habilidades")
+    return Reply(skills.render(sk, detail=True), "habilidades", data={"skill": sk})
+
+
+def c_habilidade_acao(c):
+    archive = text.fold(c.get("a")).lower().startswith("arquiv")
+    sk = skills.archive(int(c.get("n")), archive)
+    if not sk:
+        return Reply("Essa habilidade não existe. Veja a lista com: habilidades", "habilidades")
+    return Reply(f"Habilidade #{sk['id']} {'arquivada' if archive else 'restaurada'}.", "habilidades", data={"skill": sk})
 
 
 def _cycle_payload(res):
